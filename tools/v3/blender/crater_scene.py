@@ -185,6 +185,60 @@ def np_image(name, arr):
     return img
 
 
+TEX = os.path.join(ROOT, 'exports', 'v3', 'blender', 'tex')     # Poly Haven（CC0）の写真テクスチャ
+TEX_MEAN = {'aerial_grass_rock_diff_4k': (0.1807, 0.1289, 0.0300), 'rock_face_diff_2k': (0.1221, 0.0617, 0.0318),
+            'brown_mud_rocks_01_diff_2k': (0.1054, 0.0810, 0.0503), 'leafy_grass_diff_2k': (0.3241, 0.2387, 0.1089)}
+
+
+def photo(nb, name, vec, tile, k, rot=0.0, box=False, fade=None, chroma=1.0):
+    """写真テクスチャの「細部だけ」：色 ÷ 平均 を k だけ効かせた倍率（大きな色は手で決めた色のまま）と、明るさ（バンプ用）。"""
+    img = bpy.data.images.get(name) or bpy.data.images.load(os.path.join(TEX, name + '.jpg'))
+    m = nb.node('ShaderNodeMapping')
+    m.inputs['Scale'].default_value = (1 / tile, 1 / tile, 1 / tile)
+    m.inputs['Rotation'].default_value = (0, 0, rot)
+    m.inputs['Location'].default_value = (0.37 * rot, 0.61 * rot, 0)
+    nb.link(vec, m.inputs['Vector'])
+    t = nb.node('ShaderNodeTexImage')
+    t.image = img
+    t.extension = 'REPEAT'
+    t.interpolation = 'Linear'
+    if box:
+        t.projection = 'BOX'
+        t.projection_blend = 0.35
+    nb.link(m.outputs[0], t.inputs['Vector'])
+    bw = nb.node('ShaderNodeRGBToBW')
+    nb.link(t.outputs['Color'], bw.inputs[0])
+    lum = nb.math('DIVIDE', bw.outputs[0], sum(w * c for w, c in zip((0.2126, 0.7152, 0.0722), TEX_MEAN[name])))
+    # 倍率：明るさの比（ほとんど）＋色の比（少し・はみ出しは切る：灰色の石が青く転ばないように）
+    dv = nb.node('ShaderNodeVectorMath', operation='DIVIDE')
+    nb.link(t.outputs['Color'], dv.inputs[0])
+    dv.inputs[1].default_value = TEX_MEAN[name]
+    dl = nb.node('ShaderNodeVectorMath', operation='DIVIDE')
+    nb.link(dv.outputs[0], dl.inputs[0])
+    cl = nb.node('ShaderNodeCombineXYZ')
+    for i in range(3):
+        nb.link(nb.math('MAXIMUM', lum, 0.05), cl.inputs[i])
+    nb.link(cl.outputs[0], dl.inputs[1])
+    hue = nb.node('ShaderNodeVectorMath', operation='MINIMUM')
+    nb.link(dl.outputs[0], hue.inputs[0])
+    hue.inputs[1].default_value = (1.35, 1.35, 1.35)
+    hue2 = nb.node('ShaderNodeVectorMath', operation='MAXIMUM')
+    nb.link(hue.outputs[0], hue2.inputs[0])
+    hue2.inputs[1].default_value = (0.7, 0.7, 0.7)
+    hue3 = nb.mix(0.35 * chroma, (1.0, 1.0, 1.0, 1.0), hue2.outputs[0])
+    ratio = nb.scale_rgb(hue3, lum)
+    kk = k if fade is None else nb.math('MULTIPLY', fade, k)
+    ratio = nb.mix(kk, (1.0, 1.0, 1.0, 1.0), ratio)
+    return ratio, lum
+
+
+def mul_rgb(nb, a, b):
+    nd = nb.node('ShaderNodeVectorMath', operation='MULTIPLY')
+    nb.link(a, nd.inputs[0])
+    nb.link(b, nd.inputs[1])
+    return nd.outputs[0]
+
+
 # ---------------------------------------------------------------- 場面
 def reset():
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -248,8 +302,8 @@ def annulus(name, r0, r1, seg=256, rings=24):
 
 
 SUN_E = 3.6                      # 日なたの平らな地面 ≒ 色 × 1.0（Cycles は 色 × 強さ × cos / π。高さ 52° で cos≈0.79）
-AMB = 0.75                       # 空の光
-SUN_EL = 52.0                    # 日の高さ（度）
+AMB = 0.7                       # 空の光
+SUN_EL = 46.0                    # 日の高さ（度）
 
 STRATA = [(0.6, '43382D'), (-2.4, '7A6A57'), (-5.2, '948573'), (-6.8, '665F56'), (-9.8, '847C70'), (-11.2, '57524C'),
           (-13.8, '76706A'), (-15.0, '4C4844')]
@@ -287,9 +341,9 @@ def ground_material(geo, meta):
     n_big = nb.noise(pos, 0.004, 3, 0.6)
     n_mid = nb.noise(pos, 0.05, 3, 0.6)
     n_fine = nb.noise(pos, 0.9, 2, 0.5)
-    gcol = nb.ramp(n_big, [(0.35, srgb('2E6B3C')), (0.5, srgb('3C8A4C')), (0.68, srgb('5F9E58'))])
-    gcol = nb.mix(nb.math('MULTIPLY', nb.math('SUBTRACT', n_mid, 0.35), 0.8, clamp=True), gcol, srgb('7AA95E'))
-    gcol = nb.mix(nb.math('MULTIPLY', nb.math('SUBTRACT', 0.55, n_fine), 1.2, clamp=True), gcol, srgb('22502E'))
+    gcol = nb.ramp(n_big, [(0.32, srgb('2C5A2A')), (0.5, srgb('427A37')), (0.7, srgb('6A9250'))])
+    gcol = nb.mix(nb.math('MULTIPLY', nb.math('SUBTRACT', n_mid, 0.35), 0.8, clamp=True), gcol, srgb('8AA060'))
+    gcol = nb.mix(nb.math('MULTIPLY', nb.math('SUBTRACT', 0.55, n_fine), 1.2, clamp=True), gcol, srgb('22452A'))
     # なぎ倒れた草（前線の内側）：放射の筋・葉の裏のつや
     pol = nb.node('ShaderNodeCombineXYZ')
     nb.link(nb.math('DIVIDE', r, 40.0), pol.inputs[0])
@@ -300,6 +354,15 @@ def ground_material(geo, meta):
     inside = nb.math('MULTIPLY', nb.smooth(25.0, -25.0, nb.math('SUBTRACT', r, SW.outputs[0])),
                      nb.smooth(40.0, 70.0, r))
     grass = nb.mix(inside, gcol, flat)
+    # 写真の細部：草（15m と 37m の 2 枚を大きなまだらで混ぜてくり返しを消す）
+    camd0 = nb.node('ShaderNodeCameraData')
+    gfade = nb.math('EXPONENT', nb.math('MULTIPLY', camd0.outputs['View Distance'], -1 / 1400.0))
+    ga, gla = photo(nb, 'aerial_grass_rock_diff_4k', pos, 15.0, 0.8, fade=gfade, chroma=0.5)
+    gb, glb = photo(nb, 'aerial_grass_rock_diff_4k', pos, 37.0, 0.8, rot=1.1, fade=gfade, chroma=0.5)
+    gsel = nb.smooth(0.42, 0.58, nb.noise(pos, 0.012, 2, 0.5))
+    gdet = nb.mix(gsel, ga, gb)
+    glum = nb.math('ADD', nb.math('MULTIPLY', gla, nb.math('SUBTRACT', 1.0, gsel)), nb.math('MULTIPLY', glb, gsel))
+    grass = mul_rgb(nb, grass, gdet)
     # 放出物：表土と粘土のまだら
     n1 = nb.noise(pos, 1 / 6.0, 4, 0.55)
     n2 = nb.noise(pos, 1 / 1.4, 3, 0.55)
@@ -311,26 +374,39 @@ def ground_material(geo, meta):
     stops = sorted([((y0 + 16.0) / 17.5, srgb(c)) for y0, c in STRATA], key=lambda s: s[0])
     wall = nb.ramp(hz, [(max(0.0, p - 0.0), c) for p, c in stops], 'EASE')
     floor_k = nb.smooth(-8.0, -12.0, pz)
-    rub = nb.mix(n2, srgb('382F28'), srgb('5A4C3E'))
+    rub = nb.mix(n2, srgb('7E715F'), srgb('9E907A'))        # 底：砕けた岩と砂（明るめ → 暗いゾウが浮く）
     inner = nb.mix(floor_k, wall, rub)
     soil = nb.mix(nb.math('GREATER_THAN', bowl, 0.5), ejc, inner)
+    # 写真の細部：急な壁は削れた土の崖、ほかは石まじりの土（箱投影で壁でも伸びない）
+    gn = nb.node('ShaderNodeNewGeometry')
+    steep = nb.smooth(0.88, 0.55, nb.sep(gn.outputs['Normal'])[2])
+    wr, wl = photo(nb, 'rock_face_diff_2k', pos, 5.0, 0.9, box=True)
+    mr, ml = photo(nb, 'brown_mud_rocks_01_diff_2k', pos, 2.6, 0.55, box=True)
+    sdet = nb.mix(steep, mr, wr)
+    slum = nb.math('ADD', nb.math('MULTIPLY', ml, nb.math('SUBTRACT', 1.0, steep)), nb.math('MULTIPLY', wl, steep))
+    soil = mul_rgb(nb, soil, sdet)
     cover = nb.math('MAXIMUM', bowl, nb.smooth(0.35, 0.80, nb.math('MULTIPLY', ej, nb.math('ADD', 0.55, nb.math('MULTIPLY', n1, 0.8)))))
     col = nb.mix(cover, grass, soil)
     rockc = nb.scale_rgb(nb.mix(nb.noise(pos, 2.0, 3, 0.6), srgb('5E5A55'), srgb('8A857E')), 1.0)
     col = nb.mix(nb.math('MULTIPLY', rock, 1.4, clamp=True), col, rockc)
     # 地割れ（年齢＝g − 到達）
     age = nb.math('SUBTRACT', G.outputs[0], A)
+    jg = nb.math('MULTIPLY', nb.math('SUBTRACT', nb.noise(pos, 1.3, 3, 0.7), 0.5), 0.45)     # 割れ目のふちをぎざぎざに
     rc = nb.math('DIVIDE', age, 3.0, clamp=True)
     rs = nb.math('MULTIPLY', nb.math('DIVIDE', age, 6.0, clamp=True),
                  nb.math('ADD', 0.55, nb.math('MULTIPLY', nb.math('DIVIDE', age, 18.0, clamp=True), 0.45)))
     col = nb.mix(nb.math('MULTIPLY', nb.math('MULTIPLY', sk, rs), 0.62), col, srgb('5B4938'))
     col = nb.mix(nb.math('MULTIPLY', nb.math('MULTIPLY', nb.math('SUBTRACT', ck, dk, clamp=True), rc), 0.55), col, srgb('8C7862'))
-    col = nb.mix(nb.math('MULTIPLY', nb.math('MULTIPLY', nb.math('MAXIMUM', dk, nb.math('MULTIPLY', ck, 0.6)), rc), 0.92), col,
-                 srgb('16110D'))
+    col = nb.mix(nb.math('MULTIPLY', nb.math('MULTIPLY', nb.math('MAXIMUM', nb.smooth(0.3, 0.85, nb.math('ADD', dk, jg)), nb.math('MULTIPLY', nb.smooth(0.45, 1.0, nb.math('ADD', ck, jg)), 0.5)), rc), 0.9), col,
+                 srgb('2A2018'))
     # 地割れのへこみ（バンプ）
     hgt = nb.math('MULTIPLY', nb.math('MULTIPLY', ck, rc), -1.0)
+    tl = nb.math('ADD', nb.math('MULTIPLY', glum, nb.math('SUBTRACT', 1.0, cover)), nb.math('MULTIPLY', slum, cover))
+    tb = nb.node('ShaderNodeBump', in_Strength=0.6, in_Distance=0.04)
+    nb.link(tl, tb.inputs['Height'])
     bump = nb.node('ShaderNodeBump', in_Strength=0.9, in_Distance=0.6)
     nb.link(hgt, bump.inputs['Height'])
+    nb.link(tb.outputs[0], bump.inputs['Normal'])
     bsdf = nb.node('ShaderNodeBsdfPrincipled', in_Roughness=0.92)
     bsdf.inputs['Specular IOR Level'].default_value = 0.25
     nb.link(col, bsdf.inputs['Base Color'])
@@ -585,8 +661,33 @@ def elephant_material():
     return mat
 
 
+def rough_walls(geo, meta):
+    """内壁を本物らしく：縦に刻まれたガリー（雨裂のような溝）・段（崩れた層の棚）・縁のぎざぎざ。
+    傾きの急なところだけ（底と草原の高さは変えない → ゾウ・がれきの置き場所はそのまま）。"""
+    cr = meta['crater']
+    Hm = geo['Hm'].astype(np.float64)
+    n0, cell = Hm.shape[0], cr['cell']
+    c = (np.arange(n0) - n0 / 2 + 0.5) * cell
+    X, Z = np.meshgrid(c, c)
+    r, th = np.hypot(X, Z), np.arctan2(Z, X)
+    gy, gx = np.gradient(Hm, cell)
+    steep = np.clip((np.hypot(gx, gy) - 0.25) / 0.9, 0, 1)
+    rng = np.random.default_rng(77)
+    gul = np.zeros_like(Hm)
+    for k, amp in ((23, 0.55), (41, 0.40), (67, 0.28), (113, 0.18)):
+        ph = rng.uniform(0, 2 * np.pi, 3)
+        wob = 0.35 * np.sin(r / 7.0 + ph[1]) + 0.2 * np.sin(r / 2.3 + ph[2])
+        gul += amp * (1 - np.abs(np.sin(k * th / 2 + wob + ph[0]))) ** 2       # 尖った溝
+    step = 0.45 * np.sin(Hm / 1.6 + 1.3 * np.sin(th * 5)) ** 3                    # 段
+    rim = np.exp(-((r - cr['Rr']) / 2.2) ** 2)
+    jag = sum(a * np.sin(k * th + rng.uniform(0, 6.3)) for k, a in ((9, 0.35), (17, 0.25), (31, 0.18), (53, 0.12)))
+    Hm2 = Hm - 1.6 * steep * gul + steep * step + rim * (0.5 + jag)
+    geo['Hm'] = Hm2.astype(geo['Hm'].dtype)
+
+
 def build(sc, geo, meta):
     cr = meta['crater']
+    rough_walls(geo, meta)
     terr = grid_mesh('terrain', geo['Hm'], cr['cell'])
     gmat, gval = ground_material(geo, meta)
     terr.data.materials.append(gmat)
@@ -640,7 +741,9 @@ def build(sc, geo, meta):
         ecol.objects.link(tk)
         p = B((x, y, z))
         th = math.atan2(p.y, p.x)
-        yaw = th + math.pi / 2 * (1 if kind % 2 else -1) + rng.normal(0, 0.35)
+        # 群れらしく：だいたい同じ向き（±40°）、ところどころ家族が向き合う。輪の並びは少しずらしてくずす
+        yaw = 0.6 + rng.normal(0, 0.55) if rng.random() > 0.15 else rng.uniform(0, 2 * math.pi)
+        p = p + Vector((rng.normal(0, 0.6), rng.normal(0, 0.6), 0.0))
         ob.rotation_euler = (0, 0, yaw)
         ob.scale = (s * 6.2 / 6.3,) * 3
         ob.location = p
@@ -717,7 +820,7 @@ def keyframe(sc, geo, meta, chunks, els, frames):
             else:
                 hgt = 0.0
                 kk = k - (drop - 1)
-                sq = 1.0 - 0.14 * math.exp(-kk / 1.2) if kk >= 0 else 1.0
+                sq = 1.0 - 0.04 * math.exp(-kk / 1.5) if kk >= 0 else 1.0
             ob.location = (p.x, p.y, p.z + hgt)
             ob.scale = (s / math.sqrt(sq), s / math.sqrt(sq), s * sq)
             ob.hide_render = k < 0
