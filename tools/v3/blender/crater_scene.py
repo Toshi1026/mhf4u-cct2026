@@ -1,0 +1,771 @@
+"""案C ショット C（03 の最後の引き〜04）・D（05）を Blender（Cycles）で描く → exports/v3/blender/crater/plates/NNNNN.png
+
+  blender -b -noaudio --python tools/v3/blender/crater_scene.py -- [--frames 231-381] [--spp 16] [--scale 100] [--only 256,370]
+
+形と時間は export_crater.py が書き出した値（geo.npz・frames.json）をそのまま使う（これまでの絵と同じクレーター・同じ地割れ・
+同じかたまりの軌道・同じゾウの並び・同じカメラ）。Blender で変わるのは見え方：本物の日の光と影・空からの光・
+体積の砂煙（ドーム・転がる輪・地割れの前線の砂ぼこり・くすぶる煙）・立体のかたまりとゾウ・空気遠近。
+テロップ・揺れ・グレイン・振り（whip）は、これまでのビートのコード（c03・c04・c05）が板の上に重ねる（_cfx.frame_C の板の差し替え）。
+
+座標：これまでの世界（x 東・y 上・z 南）→ Blender（x 東・y 北・z 上）＝ (x, -z, y)。
+白く光らせない（平均の明るさの差は 1 フレーム 0.1 以内）。水・建物・道は描かない。
+"""
+import json
+import math
+import os
+import sys
+
+import bpy
+import numpy as np
+from mathutils import Vector
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..'))
+DATA = os.path.join(ROOT, 'exports', 'v3', 'blender', 'crater')
+
+
+def args():
+    a = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+    o = dict(frames=None, spp=16, scale=100, only=None, out=os.path.join(DATA, 'plates'), save=None, vols='none',
+             view='Standard', exposure='-0.7')
+    i = 0
+    while i < len(a):
+        k = a[i].lstrip('-')
+        o[k] = a[i + 1]
+        i += 2
+    o['spp'], o['scale'] = int(o['spp']), int(o['scale'])
+    return o
+
+
+def B(p):
+    """これまでの世界 → Blender。"""
+    return Vector((float(p[0]), -float(p[2]), float(p[1])))
+
+
+def srgb(h):
+    h = h.lstrip('#')
+    c = [int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    return tuple(((x / 12.92) if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4) for x in c) + (1.0,)
+
+
+# ---------------------------------------------------------------- ノードの小道具
+class NB:
+    def __init__(self, mat):
+        mat.use_nodes = True
+        self.t = mat.node_tree
+        self.t.nodes.clear()
+        self.n = self.t.nodes
+        self.l = self.t.links
+
+    def node(self, kind, **kw):
+        nd = self.n.new(kind)
+        for k, v in kw.items():
+            if k.startswith('in_'):
+                nd.inputs[k[3:].replace('_', ' ')].default_value = v
+            else:
+                setattr(nd, k, v)
+        return nd
+
+    def link(self, a, b):
+        self.l.new(a, b)
+
+    def math(self, op, a, b=None, clamp=False):
+        nd = self.n.new('ShaderNodeMath')
+        nd.operation = op
+        nd.use_clamp = clamp
+        for idx, v in ((0, a), (1, b)):
+            if v is None:
+                continue
+            if isinstance(v, (int, float)):
+                nd.inputs[idx].default_value = v
+            else:
+                self.l.new(v, nd.inputs[idx])
+        return nd.outputs[0]
+
+    def mix(self, fac, a, b):
+        nd = self.n.new('ShaderNodeMix')
+        nd.data_type = 'RGBA'
+        ins = [s for s in nd.inputs if s.type == 'RGBA']
+        fi = nd.inputs[0]
+        for sock, v in ((fi, fac), (ins[0], a), (ins[1], b)):
+            if isinstance(v, (int, float)):
+                sock.default_value = v
+            elif isinstance(v, tuple):
+                sock.default_value = v
+            else:
+                self.l.new(v, sock)
+        return [s for s in nd.outputs if s.type == 'RGBA'][0]
+
+    def scale_rgb(self, a, k):
+        nd = self.n.new('ShaderNodeVectorMath')
+        nd.operation = 'SCALE'
+        self.l.new(a, nd.inputs[0])
+        if isinstance(k, (int, float)):
+            nd.inputs['Scale'].default_value = k
+        else:
+            self.l.new(k, nd.inputs['Scale'])
+        return nd.outputs[0]
+
+    def value(self, v=0.0, label=''):
+        nd = self.n.new('ShaderNodeValue')
+        nd.outputs[0].default_value = v
+        nd.label = label
+        return nd
+
+    def sep(self, v):
+        nd = self.n.new('ShaderNodeSeparateXYZ')
+        self.l.new(v, nd.inputs[0])
+        return nd.outputs
+
+    def noise(self, vec, scale, detail=4.0, rough=0.55, w=None, dim='3D'):
+        nd = self.n.new('ShaderNodeTexNoise')
+        nd.noise_dimensions = dim if w is None else '4D'
+        nd.inputs['Scale'].default_value = scale
+        nd.inputs['Detail'].default_value = detail
+        nd.inputs['Roughness'].default_value = rough
+        self.l.new(vec, nd.inputs['Vector'])
+        if w is not None:
+            if isinstance(w, (int, float)):
+                nd.inputs['W'].default_value = w
+            else:
+                self.l.new(w, nd.inputs['W'])
+        return nd.outputs['Fac']
+
+    def ramp(self, fac, stops, interp='LINEAR'):
+        nd = self.n.new('ShaderNodeValToRGB')
+        cr = nd.color_ramp
+        cr.interpolation = interp
+        while len(cr.elements) > 1:
+            cr.elements.remove(cr.elements[-1])
+        cr.elements[0].position = stops[0][0]
+        cr.elements[0].color = stops[0][1]
+        for p, c in stops[1:]:
+            e = cr.elements.new(p)
+            e.color = c
+        self.l.new(fac, nd.inputs[0])
+        return nd.outputs[0]
+
+    def smooth(self, lo, hi, x):
+        """smoothstep(lo, hi, x)（lo > hi も可）。"""
+        nd = self.n.new('ShaderNodeMapRange')
+        nd.interpolation_type = 'SMOOTHSTEP'
+        nd.inputs['From Min'].default_value = lo
+        nd.inputs['From Max'].default_value = hi
+        self.l.new(x, nd.inputs['Value'])
+        return nd.outputs[0]
+
+    def image(self, img, vec, interp='Linear'):
+        nd = self.n.new('ShaderNodeTexImage')
+        nd.image = img
+        nd.interpolation = interp
+        nd.extension = 'CLIP'
+        self.l.new(vec, nd.inputs['Vector'])
+        return nd.outputs['Color']
+
+    def uv_of(self, pos, half):
+        """世界の位置 → 上から見た格子の UV（±half m → 0..1）。"""
+        m = self.n.new('ShaderNodeMapping')
+        m.inputs['Location'].default_value = (0.5, 0.5, 0.0)
+        m.inputs['Scale'].default_value = (0.5 / half, 0.5 / half, 0.0)
+        self.l.new(pos, m.inputs['Vector'])
+        return m.outputs[0]
+
+
+def np_image(name, arr):
+    """(n, n) の float → Blender の画像（行は上下を反転：これまでの行 i ↔ z 南 ↔ Blender の -y）。"""
+    a = np.asarray(arr, np.float32)[::-1]
+    h, w = a.shape
+    img = bpy.data.images.new(name, w, h, alpha=False, float_buffer=True, is_data=True)
+    px = np.zeros((h, w, 4), np.float32)
+    px[..., 0] = a
+    px[..., 1] = a
+    px[..., 2] = a
+    px[..., 3] = 1
+    img.colorspace_settings.name = 'Non-Color'          # 先に（画素を入れたあとで変えると、作った画像が空に戻る）
+    img.pixels.foreach_set(px.ravel())
+    return img
+
+
+# ---------------------------------------------------------------- 場面
+def reset():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    sc = bpy.context.scene
+    sc.unit_settings.system = 'METRIC'
+    return sc
+
+
+def grid_mesh(name, Hm, cell):
+    n0 = Hm.shape[0]
+    c = (np.arange(n0, dtype=np.float64) - n0 / 2 + 0.5) * cell
+    # 外へ：間をだんだん広げた輪を足して地平（16km）まで 1 枚のつながった地面に（つなぎ目の線が出ないように）
+    ext, far = 48, 16000.0
+    lo, hi = 1.0001, 2.0
+    for _ in range(60):
+        q = (lo + hi) / 2
+        if cell * q * (q ** ext - 1) / (q - 1) < far - c[-1]:
+            lo = q
+        else:
+            hi = q
+    steps = np.cumsum(cell * q ** np.arange(1, ext + 1))
+    c = np.concatenate([-c[-1] - steps[::-1], c, c[-1] + steps])
+    Hm = np.pad(Hm, ext, mode='constant', constant_values=0.0)
+    n = len(c)
+    X, Yb = np.meshgrid(c, -c)                      # 行 i ↔ z＝c[i] ↔ Blender y＝-c[i]
+    co = np.stack([X, Yb, Hm], -1).reshape(-1, 3).astype(np.float32)
+    ii = np.arange(n * n).reshape(n, n)
+    a, b, cc, d = ii[:-1, :-1], ii[:-1, 1:], ii[1:, 1:], ii[1:, :-1]
+    quads = np.stack([a, d, cc, b], -1).reshape(-1, 4)
+    me = bpy.data.meshes.new(name)
+    me.vertices.add(len(co))
+    me.vertices.foreach_set('co', co.ravel())
+    me.loops.add(quads.size)
+    me.loops.foreach_set('vertex_index', quads.ravel().astype(np.int32))
+    me.polygons.add(len(quads))
+    me.polygons.foreach_set('loop_start', (np.arange(len(quads)) * 4).astype(np.int32))
+    me.polygons.foreach_set('loop_total', np.full(len(quads), 4, np.int32))
+    me.update(calc_edges=True)
+    me.validate()
+    me.polygons.foreach_set('use_smooth', np.ones(len(quads), bool))
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
+def annulus(name, r0, r1, seg=256, rings=24):
+    rs = r0 * (r1 / r0) ** (np.arange(rings + 1) / rings)
+    th = np.arange(seg) * 2 * np.pi / seg
+    co = np.stack([np.outer(rs, np.cos(th)), np.outer(rs, np.sin(th)), np.full((rings + 1, seg), -0.002)], -1)
+    co = co.reshape(-1, 3)
+    faces = []
+    for i in range(rings):
+        for j in range(seg):
+            k = (j + 1) % seg
+            faces.append((i * seg + j, i * seg + k, (i + 1) * seg + k, (i + 1) * seg + j))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(co.tolist(), [], faces)
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
+SUN_E = 3.6                      # 日なたの平らな地面 ≒ 色 × 1.0（Cycles は 色 × 強さ × cos / π。高さ 52° で cos≈0.79）
+AMB = 0.75                       # 空の光
+SUN_EL = 52.0                    # 日の高さ（度）
+
+STRATA = [(0.6, '43382D'), (-2.4, '7A6A57'), (-5.2, '948573'), (-6.8, '665F56'), (-9.8, '847C70'), (-11.2, '57524C'),
+          (-13.8, '76706A'), (-15.0, '4C4844')]
+
+
+def ground_material(geo, meta):
+    """草原・放出物・クレーターの内壁（層）・岩・地割れ（時刻 g で走る）・衝撃波の前線（立った草 → 倒れた草）・空気遠近。"""
+    mat = bpy.data.materials.new('ground')
+    nb = NB(mat)
+    G = nb.value(0.0, 'g')
+    SW = nb.value(3000.0, 'sweep')
+    cr = meta['crater']
+    half_c = cr['N'] * cr['cell'] / 2
+    half_k = meta['crack']['ng'] * meta['crack']['cell'] / 2
+    geo_n = nb.node('ShaderNodeNewGeometry')
+    pos = geo_n.outputs['Position']
+    px, py, pz = nb.sep(pos)
+    uvc = nb.uv_of(pos, half_c)
+    uvk = nb.uv_of(pos, half_k)
+    ej = nb.sep(nb.image(np_image('ej', geo['ej']), uvc))[0]
+    bowl = nb.sep(nb.image(np_image('bowl', geo['bowl']), uvc))[0]
+    rock = nb.sep(nb.image(np_image('rock', geo['rock']), uvc))[0]
+    A = nb.sep(nb.image(np_image('crackA', np.minimum(geo['A'], 1e4)), uvk, 'Closest'))[0]
+    ck = nb.sep(nb.image(np_image('crackC', geo['c']), uvk))[0]
+    dk = nb.sep(nb.image(np_image('crackD', geo['dark']), uvk))[0]
+    sk = nb.sep(nb.image(np_image('crackS', geo['s']), uvk))[0]
+    vl = nb.node('ShaderNodeVectorMath', operation='LENGTH')
+    cxy = nb.node('ShaderNodeCombineXYZ')
+    nb.link(px, cxy.inputs[0])
+    nb.link(py, cxy.inputs[1])
+    nb.link(cxy.outputs[0], vl.inputs[0])
+    r = vl.outputs['Value']
+    th = nb.math('ARCTAN2', py, px)
+    # 草：濃淡のまだら（大・中・小）
+    n_big = nb.noise(pos, 0.004, 3, 0.6)
+    n_mid = nb.noise(pos, 0.05, 3, 0.6)
+    n_fine = nb.noise(pos, 0.9, 2, 0.5)
+    gcol = nb.ramp(n_big, [(0.35, srgb('2E6B3C')), (0.5, srgb('3C8A4C')), (0.68, srgb('5F9E58'))])
+    gcol = nb.mix(nb.math('MULTIPLY', nb.math('SUBTRACT', n_mid, 0.35), 0.8, clamp=True), gcol, srgb('7AA95E'))
+    gcol = nb.mix(nb.math('MULTIPLY', nb.math('SUBTRACT', 0.55, n_fine), 1.2, clamp=True), gcol, srgb('22502E'))
+    # なぎ倒れた草（前線の内側）：放射の筋・葉の裏のつや
+    pol = nb.node('ShaderNodeCombineXYZ')
+    nb.link(nb.math('DIVIDE', r, 40.0), pol.inputs[0])
+    nb.link(nb.math('MULTIPLY', th, 90.0), pol.inputs[1])
+    st = nb.noise(pol.outputs[0], 1.0, 3, 0.5)
+    flat = nb.mix(st, srgb('4C8A55'), srgb('98C49A'))
+    flat = nb.mix(0.28, gcol, flat)
+    inside = nb.math('MULTIPLY', nb.smooth(25.0, -25.0, nb.math('SUBTRACT', r, SW.outputs[0])),
+                     nb.smooth(40.0, 70.0, r))
+    grass = nb.mix(inside, gcol, flat)
+    # 放出物：表土と粘土のまだら
+    n1 = nb.noise(pos, 1 / 6.0, 4, 0.55)
+    n2 = nb.noise(pos, 1 / 1.4, 3, 0.55)
+    ejc = nb.mix(n1, srgb('463A2F'), srgb('7A6C5A'))
+    ejc = nb.scale_rgb(ejc, nb.math('ADD', 0.75, nb.math('MULTIPLY', n2, 0.45)))
+    # 内壁：ゆがんだ層（高さ）
+    warp = nb.math('ADD', pz, nb.math('MULTIPLY', nb.math('SUBTRACT', n1, 0.5), 2.4))
+    hz = nb.math('DIVIDE', nb.math('SUBTRACT', warp, -16.0), 17.5, clamp=True)       # -16..1.5 m → 0..1
+    stops = sorted([((y0 + 16.0) / 17.5, srgb(c)) for y0, c in STRATA], key=lambda s: s[0])
+    wall = nb.ramp(hz, [(max(0.0, p - 0.0), c) for p, c in stops], 'EASE')
+    floor_k = nb.smooth(-8.0, -12.0, pz)
+    rub = nb.mix(n2, srgb('382F28'), srgb('5A4C3E'))
+    inner = nb.mix(floor_k, wall, rub)
+    soil = nb.mix(nb.math('GREATER_THAN', bowl, 0.5), ejc, inner)
+    cover = nb.math('MAXIMUM', bowl, nb.smooth(0.35, 0.80, nb.math('MULTIPLY', ej, nb.math('ADD', 0.55, nb.math('MULTIPLY', n1, 0.8)))))
+    col = nb.mix(cover, grass, soil)
+    rockc = nb.scale_rgb(nb.mix(nb.noise(pos, 2.0, 3, 0.6), srgb('5E5A55'), srgb('8A857E')), 1.0)
+    col = nb.mix(nb.math('MULTIPLY', rock, 1.4, clamp=True), col, rockc)
+    # 地割れ（年齢＝g − 到達）
+    age = nb.math('SUBTRACT', G.outputs[0], A)
+    rc = nb.math('DIVIDE', age, 3.0, clamp=True)
+    rs = nb.math('MULTIPLY', nb.math('DIVIDE', age, 6.0, clamp=True),
+                 nb.math('ADD', 0.55, nb.math('MULTIPLY', nb.math('DIVIDE', age, 18.0, clamp=True), 0.45)))
+    col = nb.mix(nb.math('MULTIPLY', nb.math('MULTIPLY', sk, rs), 0.62), col, srgb('5B4938'))
+    col = nb.mix(nb.math('MULTIPLY', nb.math('MULTIPLY', nb.math('SUBTRACT', ck, dk, clamp=True), rc), 0.55), col, srgb('8C7862'))
+    col = nb.mix(nb.math('MULTIPLY', nb.math('MULTIPLY', nb.math('MAXIMUM', dk, nb.math('MULTIPLY', ck, 0.6)), rc), 0.92), col,
+                 srgb('16110D'))
+    # 地割れのへこみ（バンプ）
+    hgt = nb.math('MULTIPLY', nb.math('MULTIPLY', ck, rc), -1.0)
+    bump = nb.node('ShaderNodeBump', in_Strength=0.9, in_Distance=0.6)
+    nb.link(hgt, bump.inputs['Height'])
+    bsdf = nb.node('ShaderNodeBsdfPrincipled', in_Roughness=0.92)
+    bsdf.inputs['Specular IOR Level'].default_value = 0.25
+    nb.link(col, bsdf.inputs['Base Color'])
+    nb.link(bump.outputs[0], bsdf.inputs['Normal'])
+    # 空気遠近（遠いほど地平の空の色へ）
+    camd = nb.node('ShaderNodeCameraData')
+    fog = nb.math('SUBTRACT', 1.0, nb.math('EXPONENT', nb.math('MULTIPLY', camd.outputs['View Distance'], -1 / 7000.0)))
+    em = nb.node('ShaderNodeEmission', in_Strength=1.0)
+    em.inputs['Color'].default_value = tuple(x * 0.95 for x in srgb('C4DCEC')[:3]) + (1,)
+    mx = nb.node('ShaderNodeMixShader')
+    nb.link(fog, mx.inputs[0])
+    nb.link(bsdf.outputs[0], mx.inputs[1])
+    nb.link(em.outputs[0], mx.inputs[2])
+    out = nb.node('ShaderNodeOutputMaterial')
+    nb.link(mx.outputs[0], out.inputs['Surface'])
+    mat.cycles.emission_sampling = 'NONE'          # 空気遠近の発光で地面全体が「光源」にならないように（ものすごく遅くなる）
+    return mat, dict(g=G, sweep=SW)
+
+
+def volume_material(name, kind, geo=None, meta=None):
+    """砂煙の体積。kind：dome（球の中）・ring（地面を転がる輪）・crack（地割れの前線の砂ぼこり）・smoke（底のくすぶり）。"""
+    mat = bpy.data.materials.new(name)
+    nb = NB(mat)
+    A_ = nb.value(0.0, 'a')
+    G = nb.value(0.0, 'g')
+    Rv = nb.value(100.0, 'R')
+    tc = nb.node('ShaderNodeTexCoord')
+    geo_n = nb.node('ShaderNodeNewGeometry')
+    wpos = geo_n.outputs['Position']
+    wx, wy, wz = nb.sep(wpos)
+    w = nb.math('MULTIPLY', G.outputs[0], 0.015)
+    if kind == 'dome':
+        lp = tc.outputs['Object']
+        ln = nb.node('ShaderNodeVectorMath', operation='LENGTH')
+        nb.link(lp, ln.inputs[0])
+        edge = nb.smooth(1.0, 0.55, ln.outputs['Value'])
+        nz = nb.noise(lp, 2.2, 6, 0.62, w=w)
+        sh = nb.smooth(0.42, 0.68, nz)
+        dens = nb.math('MULTIPLY', nb.math('MULTIPLY', edge, sh), 0.055)
+        col = srgb('D9C6AC')
+    elif kind == 'ring':
+        cxy = nb.node('ShaderNodeCombineXYZ')
+        nb.link(wx, cxy.inputs[0])
+        nb.link(wy, cxy.inputs[1])
+        ln = nb.node('ShaderNodeVectorMath', operation='LENGTH')
+        nb.link(cxy.outputs[0], ln.inputs[0])
+        width = nb.math('ADD', nb.math('MULTIPLY', Rv.outputs[0], 0.10), 18.0)
+        d = nb.math('DIVIDE', nb.math('SUBTRACT', ln.outputs['Value'], Rv.outputs[0]), width)
+        band = nb.math('EXPONENT', nb.math('MULTIPLY', nb.math('MULTIPLY', d, d), -1.0))
+        hh = nb.math('ADD', nb.math('MULTIPLY', Rv.outputs[0], 0.05), 10.0)
+        vert = nb.math('EXPONENT', nb.math('DIVIDE', wz, nb.math('MULTIPLY', hh, -1.0)))
+        nz = nb.noise(wpos, 0.035, 5, 0.6, w=w)
+        sh = nb.smooth(0.38, 0.66, nz)
+        dens = nb.math('MULTIPLY', nb.math('MULTIPLY', nb.math('MULTIPLY', band, vert), sh), 0.05)
+        col = srgb('DDCDB6')
+    elif kind == 'crack':
+        half_k = meta['crack']['ng'] * meta['crack']['cell'] / 2
+        uvk = nb.uv_of(wpos, half_k)
+        A = nb.sep(nb.image(bpy.data.images['crackA'], uvk, 'Closest'))[0]
+        sk = nb.sep(nb.image(bpy.data.images['crackS'], uvk))[0]
+        age = nb.math('SUBTRACT', G.outputs[0], A)
+        win = nb.math('MULTIPLY', nb.smooth(0.0, 2.0, age), nb.smooth(16.0, 4.0, age))
+        hh = nb.math('ADD', 1.0, nb.math('MULTIPLY', nb.math('MAXIMUM', age, 0.0), 0.35))
+        vert = nb.math('EXPONENT', nb.math('DIVIDE', wz, nb.math('MULTIPLY', hh, -1.0)))
+        nz = nb.noise(wpos, 0.25, 4, 0.6, w=w)
+        dens = nb.math('MULTIPLY', nb.math('MULTIPLY', nb.math('MULTIPLY', nb.math('MULTIPLY', sk, win), vert),
+                                           nb.smooth(0.35, 0.7, nz)), 0.9)
+        col = srgb('D6C4AA')
+    else:   # smoke
+        cxy = nb.node('ShaderNodeCombineXYZ')
+        nb.link(wx, cxy.inputs[0])
+        nb.link(wy, cxy.inputs[1])
+        ln = nb.node('ShaderNodeVectorMath', operation='LENGTH')
+        nb.link(cxy.outputs[0], ln.inputs[0])
+        rad = nb.smooth(70.0, 35.0, ln.outputs['Value'])
+        vert = nb.smooth(55.0, -10.0, wz)
+        rise = nb.node('ShaderNodeCombineXYZ')
+        nb.link(nb.math('MULTIPLY', G.outputs[0], -1.2), rise.inputs[2])
+        vadd = nb.node('ShaderNodeVectorMath', operation='ADD')
+        nb.link(wpos, vadd.inputs[0])
+        nb.link(rise.outputs[0], vadd.inputs[1])
+        nz = nb.noise(vadd.outputs[0], 0.06, 5, 0.6, w=w)
+        dens = nb.math('MULTIPLY', nb.math('MULTIPLY', nb.math('MULTIPLY', rad, vert), nb.smooth(0.55, 0.8, nz)), 0.004)
+        col = srgb('CFCAC2')
+    dens = nb.math('MULTIPLY', dens, A_.outputs[0])
+    vol = nb.node('ShaderNodeVolumePrincipled', in_Anisotropy=0.35)
+    vol.inputs['Color'].default_value = col
+    vol.inputs['Absorption Color'].default_value = (1.0, 1.0, 1.0, 1.0)   # 吸収は Color の残りだけ（黒にすると 1−色 ぶん余計に吸って真っ黒）
+    nb.link(dens, vol.inputs['Density'])
+    out = nb.node('ShaderNodeOutputMaterial')
+    nb.link(vol.outputs[0], out.inputs['Volume'])
+    mat.cycles.volume_step_rate = {'dome': 2.0, 'ring': 6.0, 'crack': 4.0, 'smoke': 6.0}[kind]
+    return mat, dict(a=A_, g=G, R=Rv)
+
+
+def solid_material(name, hexes, rough=0.9, noise_scale=3.0, bump=0.4):
+    mat = bpy.data.materials.new(name)
+    nb = NB(mat)
+    geo_n = nb.node('ShaderNodeTexCoord')
+    pos = geo_n.outputs['Object']
+    nz = nb.noise(pos, noise_scale, 5, 0.6)
+    col = nb.ramp(nz, [(0.3, srgb(hexes[0])), (0.7, srgb(hexes[1]))])
+    oi = nb.node('ShaderNodeObjectInfo')
+    col = nb.scale_rgb(col, nb.math('ADD', 0.82, nb.math('MULTIPLY', oi.outputs['Random'], 0.36)))
+    bsdf = nb.node('ShaderNodeBsdfPrincipled', in_Roughness=rough)
+    nb.link(col, bsdf.inputs['Base Color'])
+    bp = nb.node('ShaderNodeBump', in_Strength=bump, in_Distance=0.05)
+    nb.link(nb.noise(pos, noise_scale * 4, 4, 0.6), bp.inputs['Height'])
+    nb.link(bp.outputs[0], bsdf.inputs['Normal'])
+    out = nb.node('ShaderNodeOutputMaterial')
+    nb.link(bsdf.outputs[0], out.inputs['Surface'])
+    return mat
+
+
+def rock_mesh(name, seed, squash=0.8):
+    rng = np.random.default_rng(seed)
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=1.0)
+    ob = bpy.context.active_object
+    me = ob.data
+    co = np.zeros(len(me.vertices) * 3, np.float32)
+    me.vertices.foreach_get('co', co)
+    co = co.reshape(-1, 3)
+    d = co / np.linalg.norm(co, axis=1, keepdims=True)
+    k = 1 + 0.22 * np.sin(d @ rng.normal(0, 3, 3)) + 0.12 * np.sin(d @ rng.normal(0, 7, 3))
+    co = co * k[:, None] * np.array([1.0, rng.uniform(0.7, 1.0), squash])
+    me.vertices.foreach_set('co', co.ravel())
+    me.update()
+    ob.name = name
+    bpy.context.scene.collection.objects.unlink(ob)
+    return ob.data
+
+
+def elephant_mesh():
+    """アフリカゾウ（長さ 約 6.2m、肩の高さ 約 3.3m）。重ねた形（体・頭・鼻・耳・脚・牙・尾）を 1 つのメッシュに。原点は足もとの中心、+x が頭。"""
+    import bmesh
+    bm = bmesh.new()
+
+    def ell(c, r, rot=(0, 0, 0), seg=20, ring=12):
+        m = bmesh.ops.create_uvsphere(bm, u_segments=seg, v_segments=ring, radius=1.0)
+        vs = m['verts']
+        from mathutils import Matrix, Euler
+        M = Matrix.Translation(c) @ Euler(rot).to_matrix().to_4x4() @ Matrix.Diagonal((r[0], r[1], r[2], 1))
+        bmesh.ops.transform(bm, matrix=M, verts=vs)
+
+    def cyl(p0, p1, r0, r1, seg=12):
+        from mathutils import Matrix
+        p0, p1 = Vector(p0), Vector(p1)
+        d = p1 - p0
+        m = bmesh.ops.create_cone(bm, cap_ends=True, segments=seg, radius1=r0, radius2=r1, depth=d.length)
+        q = Vector((0, 0, 1)).rotation_difference(d.normalized())
+        M = Matrix.Translation((p0 + p1) / 2) @ q.to_matrix().to_4x4()
+        bmesh.ops.transform(bm, matrix=M, verts=m['verts'])
+
+    ell((0.1, 0, 2.30), (1.95, 1.15, 1.22))          # 胴
+    ell((-0.9, 0, 2.15), (1.25, 1.05, 1.10))         # 腰
+    ell((0.9, 0, 2.55), (1.10, 1.05, 1.05))          # 肩
+    ell((2.05, 0, 2.85), (0.80, 0.70, 0.88))         # 頭
+    # 鼻：先へ細くなり、少し前へ曲がる
+    pts = [(2.65, 0, 2.55), (2.85, 0, 2.0), (2.95, 0, 1.45), (3.0, 0, 0.95), (3.12, 0, 0.55)]
+    rr = [0.34, 0.27, 0.21, 0.16, 0.12]
+    for a, b, ra, rb in zip(pts[:-1], pts[1:], rr[:-1], rr[1:]):
+        cyl(a, b, ra, rb)
+    for s in (-1, 1):
+        ell((1.70, 0.95 * s, 2.75), (0.62, 0.09, 0.95), rot=(0.10 * s, 0.15, -0.55 * s))  # 耳（アフリカゾウの大きな耳）
+        cyl((2.55, 0.33 * s, 2.35), (3.25, 0.42 * s, 2.05), 0.10, 0.04, seg=8)         # 牙
+        for x in (1.05, -1.15):
+            cyl((x, 0.55 * s, 0.0), (x, 0.55 * s, 2.0), 0.36, 0.42)                     # 脚
+    cyl((-2.05, 0, 2.5), (-2.35, 0, 1.3), 0.08, 0.05, seg=6)                            # 尾
+    me = bpy.data.meshes.new('elephant')
+    bm.to_mesh(me)
+    bm.free()
+    for p in me.polygons:
+        p.use_smooth = True
+    return me
+
+
+def build(sc, geo, meta):
+    cr = meta['crater']
+    terr = grid_mesh('terrain', geo['Hm'], cr['cell'])
+    gmat, gval = ground_material(geo, meta)
+    terr.data.materials.append(gmat)
+    V = dict(ground=gval)
+    # 体積
+    vols = {}
+    for kind, loc, size in (('dome', (0, 0, 6), 1.0), ('ring', (0, 0, 35), 1.0), ('crack', (0, 0, 2), 1.0),
+                            ('smoke', (0, 0, 15), 1.0)):
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=1.0) if kind == 'dome' else \
+            bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=1.0, depth=1.0)
+        ob = bpy.context.active_object
+        ob.name = 'vol_' + kind
+        m, vv = volume_material('vol_' + kind, kind, geo, meta)
+        ob.data.materials.append(m)
+        ob.visible_shadow = kind == 'dome'          # 薄い煙・輪は影を落とさない（大きな暗い円になる）
+        vols[kind] = ob
+        V[kind] = vv
+    vols['crack'].scale = (210, 210, 6)
+    vols['crack'].location = (0, 0, 2)
+    vols['smoke'].scale = (75, 75, 70)
+    vols['smoke'].location = (0, 0, 15)
+    # かたまり
+    mats = [solid_material('soil', ('3F3328', '6B5A48')), solid_material('rock', ('5E5A55', '8E8981'), rough=0.8),
+            solid_material('turf', ('2F5E33', '4E7F45')), solid_material('clay', ('6E604F', '94846E'))]
+    meshes = [[rock_mesh('ch%d_%d' % (k, j), 10 * k + j, squash=0.45 if k == 2 else 0.8) for j in range(3)] for k in range(4)]
+    for k in range(4):
+        for m in meshes[k]:
+            m.materials.append(mats[k])
+    col = bpy.data.collections.new('chunks')
+    sc.collection.children.link(col)
+    chunks = []
+    for j in range(len(geo['T0'])):
+        k = int(geo['kind'][j])
+        ob = bpy.data.objects.new('chunk%03d' % j, meshes[k][j % 3])
+        s = float(geo['size'][j])
+        ob.scale = (s, s, s * float(geo['aspect'][j]))
+        col.objects.link(ob)
+        chunks.append(ob)
+    # ゾウ
+    em = elephant_mesh()
+    em.materials.append(solid_material('elephant', ('A39C92', 'C2BBB0'), rough=0.85, noise_scale=6.0, bump=0.6))
+    ecol = bpy.data.collections.new('elephants')
+    sc.collection.children.link(ecol)
+    rng = np.random.default_rng(250)
+    els = []
+    for j, (x, z, y, lf, kind, s) in enumerate(geo['el']):
+        ob = bpy.data.objects.new('el%03d' % j, em)
+        p = B((x, y, z))
+        th = math.atan2(p.y, p.x)
+        yaw = th + math.pi / 2 * (1 if kind % 2 else -1) + rng.normal(0, 0.35)
+        ob.rotation_euler = (0, 0, yaw)
+        ob.scale = (s * 6.2 / 6.3,) * 3
+        ob.location = p
+        ecol.objects.link(ob)
+        els.append((ob, p, float(lf), s * 6.2 / 6.3))
+    return V, vols, chunks, els
+
+
+def keyframe(sc, geo, meta, chunks, els, frames):
+    """かたまり（放物線・回転）とゾウ（上から降りて足もとでつぶれて戻る）をキーフレームに（動きのぶれが効く）。"""
+    launch = meta['launch']
+    P0, Vv, T0, g = geo['P0'], geo['V'], geo['T0'], 0.11
+    tl = geo['t_land']
+    rng = np.random.default_rng(5)
+    spin = rng.uniform(0.04, 0.22, (len(T0), 3)) * rng.choice([-1, 1], (len(T0), 3))
+    f0, f1 = frames[0] - 1, frames[-1] + 1
+    for j, ob in enumerate(chunks):
+        for fa in range(f0, f1 + 1):
+            t = fa - launch
+            tau = max(t - T0[j], 0.0)
+            p = P0[j] + Vv[j] * tau
+            p = (p[0], max(p[1] - 0.5 * g * tau * tau, 0.0), p[2])
+            ob.location = B(p)
+            ob.rotation_euler = tuple(spin[j] * tau)
+            vis = (t > T0[j]) and (t < tl[j])
+            ob.hide_render = not vis
+            ob.keyframe_insert('location', frame=fa)
+            ob.keyframe_insert('rotation_euler', frame=fa)
+            ob.keyframe_insert('hide_render', frame=fa)
+    drop = meta['drop']
+    for ob, p, lf, s in els:
+        for fa in range(max(f0, int(lf) - 2), min(f1, int(lf) + drop + 4) + 1):
+            k = fa - lf
+            q = (k + 1) / float(drop)
+            if q < 1:
+                hgt = 22.0 * (1 - max(q, 0.0) ** 2)
+                sq = 1.0
+            else:
+                hgt = 0.0
+                kk = k - (drop - 1)
+                sq = 1.0 - 0.14 * math.exp(-kk / 1.2) if kk >= 0 else 1.0
+            ob.location = (p.x, p.y, p.z + hgt)
+            ob.scale = (s / math.sqrt(sq), s / math.sqrt(sq), s * sq)
+            ob.hide_render = k < 0
+            ob.keyframe_insert('location', frame=fa)
+            ob.keyframe_insert('scale', frame=fa)
+            ob.keyframe_insert('hide_render', frame=fa)
+        ob.hide_render = True
+        ob.keyframe_insert('hide_render', frame=f0 - 1)
+    for ob in chunks + [e[0] for e in els]:
+        if ob.animation_data and ob.animation_data.action:
+            for fc in ob.animation_data.action.fcurves:
+                for kp in fc.keyframe_points:
+                    kp.interpolation = 'LINEAR' if fc.data_path != 'hide_render' else 'CONSTANT'
+
+
+def world_and_light(sc, meta):
+    sun = np.array(meta['sun'], float)
+    d = B(sun).normalized()
+    # 高さだけ SUN_EL へ（これまでの 36° だとクレーターの中の半分とゾウが縁の影に入って暗く沈む）
+    h = Vector((d.x, d.y, 0)).normalized()
+    el = math.radians(SUN_EL)
+    d = Vector((h.x * math.cos(el), h.y * math.cos(el), math.sin(el)))
+    wd = bpy.data.worlds.new('sky')
+    sc.world = wd
+    nb = NB(wd)
+    # 空：これまでの絵の空の色（地平 B5DAF3 → 天頂 2468AE）。カメラに見える空はそのまま、まわりを照らす光は AMB 倍
+    tc = nb.node('ShaderNodeTexCoord')
+    z = nb.sep(tc.outputs['Generated'])[2]
+    sky = nb.ramp(nb.math('POWER', nb.math('MAXIMUM', z, 0.0), 0.6),
+                  [(0.0, srgb('C4E0F2')), (0.08, srgb('B5DAF3')), (0.45, srgb('5C97CC')), (1.0, srgb('2468AE'))])
+    lp = nb.node('ShaderNodeLightPath')
+    k = nb.math('ADD', AMB, nb.math('MULTIPLY', lp.outputs['Is Camera Ray'], 1.0 - AMB))
+    bg = nb.node('ShaderNodeBackground')
+    nb.link(sky, bg.inputs['Color'])
+    nb.link(k, bg.inputs['Strength'])
+    out = nb.node('ShaderNodeOutputWorld')
+    nb.link(bg.outputs[0], out.inputs['Surface'])
+    ld = bpy.data.lights.new('sun', 'SUN')
+    ld.energy = SUN_E
+    ld.angle = math.radians(0.8)
+    ld.color = (1.0, 0.975, 0.94)
+    lo = bpy.data.objects.new('sun', ld)
+    sc.collection.objects.link(lo)
+    lo.rotation_euler = (-d).to_track_quat('-Z', 'Y').to_euler()
+
+
+def setup_render(sc, o):
+    sc.render.engine = 'CYCLES'
+    cy = sc.cycles
+    cy.device = 'CPU'
+    cy.samples = o['spp']
+    cy.use_adaptive_sampling = True
+    cy.adaptive_threshold = 0.03
+    cy.use_denoising = True
+    cy.denoiser = 'OPENIMAGEDENOISE'
+    cy.max_bounces = 4
+    cy.diffuse_bounces = 2
+    cy.glossy_bounces = 1
+    cy.transmission_bounces = 0
+    cy.volume_bounces = 1                       # 0 だと体積は光を散らさない（吸うだけで黒くなる）
+    cy.transparent_max_bounces = 8              # 体積の箱の面を何枚も抜ける光線（少ないと黒い線が出る）
+    cy.volume_step_rate = 2.0
+    cy.volume_max_steps = 128
+    cy.use_light_tree = True
+    sc.render.use_persistent_data = True
+    sc.render.resolution_x, sc.render.resolution_y = 1080, 1920
+    sc.render.resolution_percentage = o['scale']
+    sc.render.use_motion_blur = True
+    sc.render.motion_blur_shutter = 0.5
+    sc.render.image_settings.file_format = 'PNG'
+    sc.render.image_settings.color_depth = '16'
+    sc.render.image_settings.color_mode = 'RGB'
+    sc.view_settings.view_transform = o['view']
+    if o['view'] == 'AgX':
+        sc.view_settings.look = 'AgX - Medium High Contrast'
+    sc.view_settings.exposure = float(o['exposure'])
+    sc.render.threads_mode = 'AUTO'
+
+
+def set_frame(sc, cam, V, vols, fr, enabled=('dome', 'ring', 'crack', 'smoke')):
+    sc.frame_set(fr['f'])
+    eye, tgt = B(fr['eye']), B(fr['tgt'])
+    cam.location = eye
+    cam.rotation_euler = (tgt - eye).to_track_quat('-Z', 'Y').to_euler()
+    cam.data.sensor_fit = 'VERTICAL'
+    cam.data.angle_y = math.radians(fr['fov'])
+    g = float(fr['g'])
+    V['ground']['g'].outputs[0].default_value = g
+    V['ground']['sweep'].outputs[0].default_value = float(fr['sweep'])
+    for k in ('dome', 'ring', 'crack', 'smoke'):
+        vols[k].hide_render = False
+        V[k]['g'].outputs[0].default_value = g
+    Rd = float(fr['dome'])
+    vols['dome'].scale = (Rd * 1.15, Rd * 1.15, Rd * 1.05)
+    vols['dome'].location = (0, 0, 2.0 + 0.22 * g)
+    V['dome']['a'].outputs[0].default_value = float(fr['dome_a'])
+    vols['dome'].hide_render = fr['dome_a'] < 0.01
+    Rr = float(fr['ring'])
+    vols['ring'].scale = (Rr * 1.5 + 60, Rr * 1.5 + 60, 70)
+    vols['ring'].location = (0, 0, 35)
+    V['ring']['R'].outputs[0].default_value = Rr
+    V['ring']['a'].outputs[0].default_value = float(fr['ring_a'])
+    vols['ring'].hide_render = fr['ring_a'] < 0.01
+    V['crack']['a'].outputs[0].default_value = 1.0
+    V['smoke']['a'].outputs[0].default_value = float(fr['smoke_a'])
+    vols['smoke'].hide_render = fr['smoke_a'] < 0.01
+    for k in vols:
+        if k not in enabled:
+            vols[k].hide_render = True
+
+
+def main():
+    o = args()
+    meta = json.load(open(os.path.join(DATA, 'frames.json')))
+    geo = dict(np.load(os.path.join(DATA, 'geo.npz')))
+    sc = reset()
+    setup_render(sc, o)
+    world_and_light(sc, meta)
+    V, vols, chunks, els = build(sc, geo, meta)
+    frames = meta['frames']
+    if o['frames']:
+        a, b = map(int, o['frames'].split('-'))
+        frames = [f for f in frames if a <= f['f'] <= b]
+    if o['only']:
+        want = set(int(x) for x in o['only'].split(','))
+        frames = [f for f in frames if f['f'] in want]
+    keyframe(sc, geo, meta, chunks, els, [f['f'] for f in meta['frames']])
+    cd = bpy.data.cameras.new('cam')
+    cd.clip_start, cd.clip_end = 1.0, 30000.0
+    cam = bpy.data.objects.new('cam', cd)
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    os.makedirs(o['out'], exist_ok=True)
+    if o['save']:
+        set_frame(sc, cam, V, vols, frames[0], o['vols'].split(','))
+        bpy.ops.wm.save_as_mainfile(filepath=o['save'])
+    import time
+    hold = [bpy.data.objects['terrain']] + [e[0] for e in els]
+    for fr in frames:
+        path = os.path.join(o['out'], '%05d.png' % fr['f'])
+        if os.path.exists(path) and not o['only']:
+            continue
+        t = time.time()
+        set_frame(sc, cam, V, vols, fr, o['vols'].split(','))
+        sc.render.filepath = path
+        bpy.ops.render.render(write_still=True)
+        # かたまりだけの層（RGBA）：地面とゾウは holdout（前後関係だけ効く）。ビートのコードが砂煙の上に重ねる
+        cpath = os.path.join(o['out'] + '_chunks', '%05d.png' % fr['f'])
+        os.makedirs(os.path.dirname(cpath), exist_ok=True)
+        tt = fr['f'] - meta['launch']
+        if not np.any((geo['T0'] < tt) & (tt < geo['t_land'])):
+            print('PLATE %d %s %.1fs' % (fr['f'], fr['shot'], time.time() - t), flush=True)
+            continue
+        sc.cycles.samples, sc.cycles.use_denoising = 4, False
+        for ob in hold:
+            ob.is_holdout = True
+        sc.render.film_transparent = True
+        sc.render.image_settings.color_mode = 'RGBA'
+        sc.render.filepath = cpath
+        bpy.ops.render.render(write_still=True)
+        for ob in hold:
+            ob.is_holdout = False
+        sc.render.film_transparent = False
+        sc.render.image_settings.color_mode = 'RGB'
+        sc.cycles.samples, sc.cycles.use_denoising = o['spp'], True
+        print('PLATE %d %s %.1fs' % (fr['f'], fr['shot'], time.time() - t), flush=True)
+
+
+main()

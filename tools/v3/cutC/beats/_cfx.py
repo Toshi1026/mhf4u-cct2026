@@ -13,6 +13,7 @@
 白く光らせない。水・建物・道は描かない（地割れは開けた草原の中だけ）。
 """
 import math
+import os
 
 import cv2
 import numpy as np
@@ -109,6 +110,13 @@ def zoom_at(beat, i):
     z = ZOOM[0] + (ZOOM[1] - ZOOM[0]) * (0.3 * q + 0.7 * M.ease(q, 'sine_inout'))
     p = float(np.clip((fa - c0) / float(PULL_N), 0, 1))
     return z * (1 + PULL * (1 - M.ease(p, 'cubic_out')))
+
+
+def _view_M(plate, zoom):
+    """view_C と同じ 2×3（板 → 画面）。絵は作らない。"""
+    s = zoom / SH.C_OVER
+    ph, pw = plate.shape[:2]
+    return np.float32([[s, 0, W / 2 - s * pw / 2], [0, s, H / 2 - s * ph / 2]])
 
 
 def project(cam, Mm, P):
@@ -292,11 +300,49 @@ def zoom_D(beat, i):
     return 1.0 + 0.14 * (0.3 * q + 0.7 * M.ease(q, 'sine_inout'))
 
 
+BL_PLATES = os.environ.get('MAZE_BL_CRATER', os.path.join(core.OUT, 'blender', 'crater', 'plates'))
+USE_BL = os.environ.get('MAZE_USE_BL', '1') == '1'
+
+
+def bl_plate(fa):
+    """Blender で描いた板（tools/v3/blender/crater_scene.py → exports/v3/blender/crater/plates/NNNNN.png）。
+    あればそれを使う（地面・クレーター・地割れ・かたまり・ゾウ・砂煙まで入っている）。大きさが違えば 1080×1920 へ。"""
+    if not USE_BL:
+        return None
+    p = os.path.join(BL_PLATES, '%05d.png' % fa)
+    if not os.path.exists(p):
+        return None
+    im = cv2.imread(p, cv2.IMREAD_UNCHANGED)
+    im = im[..., ::-1].astype(np.float32) / (65535.0 if im.dtype == np.uint16 else 255.0)
+    if im.shape[:2] != (H, W):
+        im = cv2.resize(im, (W, H), interpolation=cv2.INTER_LANCZOS4)
+    return np.clip(im, 0, 1)
+
+
 def frame_C(beat, i, extra=None, shot='C', smoke=1.0):
     """ショット C（または D：05 の中をのぞく画）の 1 フレーム（sRGB）と、そのときの (cam, Mm)。
-    extra(f, cam, Mm, g)：砂煙の手前に描く物（05 のゾウ）。smoke：くすぶる煙の濃さ。"""
+    extra(f, cam, Mm, g)：砂煙の手前に描く物（05 のゾウ）。smoke：くすぶる煙の濃さ。
+    Blender の板があれば絵はそれ（extra・砂煙・かたまりも板に入っているので描かない）。cam・Mm・g はこれまでどおり返す。"""
     pl, dep, cam = plate(shot)
     g = gt(beat, i)
+    bp = bl_plate(beat['f0'] + i)
+    if bp is not None:
+        Mm = _view_M(pl, zoom_D(beat, i) if shot == 'D' else zoom_at(beat, i))
+        # 砂煙はこれまでの描き方（Blender の体積は 4 コアの CPU で 1 フレーム 20 分かかるため）。かたまり・ゾウは板の中（立体）
+        items = dust_items(cam, Mm, g, smoke=smoke)
+        items += landing_items(cam, Mm, g)
+        items += trail_items(cam, Mm, g)
+        items += crack_items(cam, Mm, g)
+        f = BL.draw_sorted(bp, items, split_z=float(np.linalg.norm(cam.eye)))
+        cp = os.path.join(BL_PLATES + '_chunks', '%05d.png' % (beat['f0'] + i))
+        if os.path.exists(cp):                                  # 立体のかたまりは砂煙の手前に
+            im = cv2.imread(cp, cv2.IMREAD_UNCHANGED).astype(np.float32)
+            im /= 65535.0 if im.max() > 255 else 255.0
+            if im.shape[:2] != (H, W):
+                im = cv2.resize(im, (W, H), interpolation=cv2.INTER_LANCZOS4)
+            a = np.clip(im[..., 3:4], 0, 1)
+            f = f * (1 - a) + im[..., 2::-1] * a
+        return f, cam, Mm, g
     Rs = sweep_R(g)
     if Rs < 2700:                                       # 前線の外は草が立ったまま
         rsm = SH._C[shot + '_r']
