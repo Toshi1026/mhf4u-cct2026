@@ -269,6 +269,123 @@ class DayToNight(Shot):
 
 
 # ---------------------------------------------------------------------------
+# Blender で描いたカット（tools/v3/blender/sg_scene.py・sg_night.py）。あればそちらを使う（MAZE_USE_BL=0 で旧い 2D）
+# ---------------------------------------------------------------------------
+BL = os.path.join(OUT, 'blender', 'sg')
+USE_BL = os.environ.get('MAZE_USE_BL', '1') != '0'
+
+
+def read16(path):
+    a = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    a = a[..., 2::-1].astype(np.float32) / (65535.0 if a.dtype == np.uint16 else 255.0)
+    if a.shape[:2] != (H, W):
+        a = cv2.resize(a, (W, H), interpolation=cv2.INTER_AREA)
+    return a
+
+
+class BLFrames(Shot):
+    """sg_scene.py の書き出し（写真の奥行きの 3D の面を、構図どおりに動く 3D のカメラで撮ったもの）をそのまま読む。"""
+    def __init__(self, shot):
+        self.d = os.path.join(BL, shot)
+
+    def frame(self, i, n):
+        return read16(os.path.join(self.d, '%05d.png' % i))
+
+
+def bl_shot(shot, fallback):
+    """Blender のコマが全部そろっていれば BLFrames、なければ旧い 2D の Shot。"""
+    def mk():
+        sj = os.path.join(BL, 'shots.json')
+        if USE_BL and os.path.exists(sj):
+            n = json.load(open(sj)).get(shot, {}).get('n')
+            if n and all(os.path.exists(os.path.join(BL, shot, '%05d.png' % i)) for i in range(n)):
+                return BLFrames(shot)
+        return fallback()
+    mk.fallback = fallback                    # sg_prep.py が構図の数字（PhotoTilt）を読むため
+    return mk
+
+
+class DayToNightBL(Shot):
+    """写真 28（昼）だけから夜を作る：空と建物の色（曇りの昼の写真＝影の少ない色の元）を夕方 → 青い時間へ落とし、
+    Blender で 1 組ずつ描いた灯りの光（sg_night.py の basis_*.exr：電球 7 組・屋根の下・看板のうしろ・窓・入口）を
+    時間に合わせて足す。夜の写真は重ねない（二重の線・白飛びが出ない）。動き（ごくゆっくりの寄り）は DayToNight と同じ。"""
+    N = os.path.join(BL, 'night')
+    # 灯りの強さ（basis の線形の光に掛ける）と点く時刻（t：0..1）
+    GAIN = dict(bulbs=1.0, eaves=1.0, sign=1.0, windows=1.0, entrance=1.0)
+    T_ON = dict(entrance=0.40, windows=0.56, eaves=0.64, sign=0.72)
+
+    @staticmethod
+    def available():
+        return USE_BL and all(os.path.exists(os.path.join(DayToNightBL.N, 'basis_%s.exr' % g))
+                              for g in ['bulbs%d' % i for i in range(7)] + ['eaves', 'sign', 'windows', 'entrance'])
+
+    def __init__(self, t_start=0.0, t_hold=0.80, k0=0.0, k1=1.0):
+        os.environ.setdefault('OPENCV_IO_ENABLE_OPENEXR', '1')
+        N = self.N
+        J = json.load(open(os.path.join(N, 'lights.json')))
+        day = cv2.imread(os.path.join(N, 'tex_day.png'))[..., ::-1].astype(np.float32) / 255
+        self.h, self.w = day.shape[:2]
+        self.alb = srgb_to_lin(day)
+        sky = cv2.imread(os.path.join(N, 'sky.png'), cv2.IMREAD_UNCHANGED).astype(np.float32) / 65535
+        self.sky = sky[..., None]
+        yy = np.linspace(0, 1, self.h, dtype=np.float32)[:, None, None]
+        self.yy = np.clip(yy / 0.55, 0, 1)                   # 空の上（0）→ 屋根の高さあたり（1）
+        self.B = {}
+        for g in ['bulbs%d' % i for i in range(7)] + ['eaves', 'sign', 'windows', 'entrance']:
+            b = cv2.imread(os.path.join(N, 'basis_%s.exr' % g), cv2.IMREAD_UNCHANGED)[..., 2::-1].astype(np.float32)
+            if b.shape[:2] != (self.h, self.w):
+                b = cv2.resize(b, (self.w, self.h), interpolation=cv2.INTER_LINEAR)
+            self.B[g] = np.maximum(b, 0)
+        xs = [x for x, _ in J['bulbs']]
+        nb = len(xs)
+        for i in range(7):
+            cx = np.mean([x for j, x in enumerate(xs) if j * 7 // nb == i])
+            self.T_ON = dict(self.T_ON, **{'bulbs%d' % i: 0.30 + 0.30 * cx / self.w})
+        self.t_start, self.t_hold, self.k0, self.k1 = t_start, t_hold, k0, k1
+        self.cx, self.cy = 0.47, 0.50
+
+    @staticmethod
+    def _key(t, keys):
+        """keys：[(t, 値)] を t で線形につなぐ（値は配列でもよい）。"""
+        for (t0, a), (t1, b) in zip(keys, keys[1:]):
+            if t <= t1:
+                x = ease((t - t0) / (t1 - t0))
+                return np.asarray(a, np.float32) * (1 - x) + np.asarray(b, np.float32) * x
+        return np.asarray(keys[-1][1], np.float32)
+
+    def look(self, t):
+        # 昼（曇り）→ 夕方（金色）→ 青い時間 → 夜（深い紺。屋外で見えるように真っ暗にはしない）
+        amb = self._key(t, [(0.0, (1, 1, 1)), (0.40, (0.78, 0.58, 0.42)), (0.68, (0.20, 0.23, 0.36)),
+                            (1.0, (0.075, 0.105, 0.20))])
+        top = self._key(t, [(0.0, (1, 1, 1)), (0.40, (0.70, 0.66, 0.80)), (0.68, (0.16, 0.22, 0.48)),
+                            (1.0, (0.035, 0.065, 0.17))])
+        hor = self._key(t, [(0.0, (1, 1, 1)), (0.40, (1.25, 0.74, 0.44)), (0.68, (0.60, 0.40, 0.46)),
+                            (1.0, (0.10, 0.13, 0.27))])
+        skc = top * (1 - self.yy) + hor * self.yy
+        lin = self.alb * (amb * (1 - self.sky) + skc * self.sky)
+        for g, b in self.B.items():
+            key = 'bulbs' if g.startswith('bulbs') else g
+            on = np.clip((t - self.T_ON[g]) / 0.10, 0, 1)
+            on = on * on * (3 - 2 * on)                  # ふっと灯る（ちらつかせない）
+            if on > 0:
+                lin = lin + b * (self.GAIN[key] * on)
+        out = lin_to_srgb(lin)
+        hi = np.clip(out - 0.70, 0, None)                # 光の芯を 0.85 で丸める（白く飛ばさない）
+        return np.where(out > 0.70, 0.70 + 0.15 * (1 - np.exp(-hi / 0.15)), out).astype(np.float32)
+
+    def frame(self, i, n):
+        u = i / max(1, n - 1)
+        t = self.k0 + (self.k1 - self.k0) * np.clip((u - self.t_start) / max(1e-6, self.t_hold - self.t_start), 0, 1)
+        img = self.look(float(t))
+        z = 1.00 + 0.05 * linear_move(u)
+        return affine(img, self.cx, self.cy, z, 0.0)
+
+
+def day_to_night(**kw):
+    return lambda: DayToNightBL(**kw) if DayToNightBL.available() else DayToNight(**kw)
+
+
+# ---------------------------------------------------------------------------
 # 色（シャドウ）と質感
 # ---------------------------------------------------------------------------
 def hue_weights(a):
@@ -436,10 +553,10 @@ def plan(kind):
         total = 900
         cuts = [('beach', 0, 150, lambda: Beach(5.10)),
                 ('window', 150, 300, lambda: Window(6.20)),
-                ('pasta', 300, 435, lambda: PhotoTilt(PASTA, 0.255, 0.66)),
-                ('cake', 435, 555, lambda: PhotoTilt(CAKE, 0.52, 0.55, 1.00, 1.03)),
+                ('pasta', 300, 435, bl_shot('pasta30', lambda: PhotoTilt(PASTA, 0.255, 0.66))),
+                ('cake', 435, 555, bl_shot('cake30', lambda: PhotoTilt(CAKE, 0.52, 0.55, 1.00, 1.03))),
                 ('river', 555, 660, lambda: RiverMouth(10.10)),
-                ('night', 660, 900, lambda: DayToNight(t_start=0.12, t_hold=0.80))]
+                ('night', 660, 900, day_to_night(t_start=0.12, t_hold=0.80))]
         dis = [24, 24, 24, 24, 45, 60]
         texts = [([('海と、', W / 2, PHRASE_Y, 84, MINCHO, 0.14, 'm')], 1.0, 3.6),
                  ([('時間と、', W / 2, PHRASE_Y, 84, MINCHO, 0.14, 'm')], 6.0, 8.6),
@@ -450,8 +567,8 @@ def plan(kind):
         total = 450
         cuts = [('beach', 0, 120, lambda: Beach(5.10)),
                 ('window', 120, 240, lambda: Window(6.50)),
-                ('pasta', 240, 345, lambda: PhotoTilt(PASTA, 0.36, 0.64)),
-                ('night', 345, 450, lambda: DayToNight(t_start=0.0, t_hold=0.75, k0=0.30, k1=1.0))]
+                ('pasta', 240, 345, bl_shot('pasta15', lambda: PhotoTilt(PASTA, 0.36, 0.64))),
+                ('night', 345, 450, day_to_night(t_start=0.0, t_hold=0.75, k0=0.30, k1=1.0))]
         dis = [24, 24, 30, 60]
         texts = [([('海と、', W / 2, PHRASE_Y, 84, MINCHO, 0.14, 'm')], 0.8, 3.0),
                  ([('時間と、', W / 2, PHRASE_Y, 84, MINCHO, 0.14, 'm')], 4.6, 6.9),
