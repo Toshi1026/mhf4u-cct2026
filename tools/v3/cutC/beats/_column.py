@@ -96,6 +96,19 @@ def _cap(prem, a, k=0.80):
     return (st * a[..., None]).astype(np.float32)
 
 
+def bl_sprite(key, w):
+    """Blender の雲の板（乗算済みの線形 RGB, α）。なければ None。"""
+    path = os.path.join(BL_CLOUDS, key + '.npy')
+    if os.environ.get('MAZE_USE_BL', '1') == '0' or not os.path.exists(path):
+        return None
+    rgba = np.load(path).astype(np.float32)
+    h = int(w * 0.62)
+    if rgba.shape[:2] != (h, w):
+        rgba = cv2.resize(rgba, (w, h), interpolation=cv2.INTER_AREA)
+    al = np.clip(rgba[..., 3], 0, 1)
+    return _cap(np.maximum(rgba[..., :3], 0), al), al
+
+
 def _cloud(i):
     key = 'cl%d' % i
     if key not in _S:

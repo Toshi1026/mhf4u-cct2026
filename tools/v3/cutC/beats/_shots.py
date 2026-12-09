@@ -50,8 +50,10 @@ def far_hills(img, hz):
 
 def cumulus(img, specs):
     """積雲（_beach._cloud：体積の雲の板）を置く。specs：(x 中心, y 底, 幅, seed, towers, かすみ 0..1)。"""
-    for (x, yb, w, sd, tw, hz) in specs:
-        prem, a = BE._cloud(int(w), sd, tw, detail=0.6)
+    from cutC.beats import _column as CO
+    for j, (x, yb, w, sd, tw, hz) in enumerate(specs):
+        bl = CO.bl_sprite('sa%d' % j, int(w)) if specs is SKY_A_CLOUDS else None    # Blender の体積の雲（あれば）
+        prem, a = bl if bl is not None else BE._cloud(int(w), sd, tw, detail=0.6)
         st = prem / np.maximum(a, 1e-4)[..., None]
         st = st * (1 - hz) + F.HAZE * hz
         a = a * (1 - 0.3 * hz)

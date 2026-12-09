@@ -112,5 +112,47 @@
   "seed": 58,
   "towers": 2,
   "shape": "flat"
+ },
+ "sa0": {
+  "w": 330,
+  "seed": 107,
+  "towers": 4,
+  "shape": "cumulus"
+ },
+ "sa1": {
+  "w": 250,
+  "seed": 112,
+  "towers": 3,
+  "shape": "cumulus"
+ },
+ "sa2": {
+  "w": 170,
+  "seed": 119,
+  "towers": 3,
+  "shape": "cumulus"
+ },
+ "sa3": {
+  "w": 120,
+  "seed": 131,
+  "towers": 3,
+  "shape": "cumulus"
+ },
+ "sa4": {
+  "w": 110,
+  "seed": 137,
+  "towers": 3,
+  "shape": "cumulus"
+ },
+ "sa5": {
+  "w": 210,
+  "seed": 141,
+  "towers": 3,
+  "shape": "cumulus"
+ },
+ "sa6": {
+  "w": 240,
+  "seed": 143,
+  "towers": 4,
+  "shape": "cumulus"
  }
 }
