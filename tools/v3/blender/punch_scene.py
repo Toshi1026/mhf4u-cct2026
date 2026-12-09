@@ -253,6 +253,8 @@ def main():
     for fr in frames:
         t0 = time.time()
         fa = fr['f']
+        if not o['only'] and os.path.exists(os.path.join(o['out'], 'near', '%05d.png' % fa)):
+            continue                                   # 描き終えたフレーム（途中で止まっても続きから）
         sc.frame_set(fa)
         live, z = live_depth(geo, meta, fr['s'], eye, f)
         R = float(fr['hole'])
