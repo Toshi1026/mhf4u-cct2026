@@ -311,16 +311,18 @@ class DayToNightBL(Shot):
     時間に合わせて足す。夜の写真は重ねない（二重の線・白飛びが出ない）。動き（ごくゆっくりの寄り）は DayToNight と同じ。"""
     N = os.path.join(BL, 'night')
     # 灯りの強さ（basis の線形の光に掛ける）と点く時刻（t：0..1）
-    GAIN = dict(bulbs=1.0, eaves=1.0, sign=1.0, windows=1.0, entrance=1.0)
+    GAIN = dict(bulbs=0.6, eaves=0.12, entrance=0.07)         # Blender の光（面の色 0.5 で描いたものを割り戻して掛ける）
+    WARM = np.array([1.0, 0.80, 0.55], np.float32)             # 窓・看板のうしろの光
+    BULB = np.array([1.0, 0.78, 0.50], np.float32)             # 電球の芯
     T_ON = dict(entrance=0.40, windows=0.56, eaves=0.64, sign=0.72)
+    E_GAIN = dict(sign=1.0, windows=0.9, cores=4.0)
 
     @staticmethod
     def available():
-        return USE_BL and all(os.path.exists(os.path.join(DayToNightBL.N, 'basis_%s.exr' % g))
-                              for g in ['bulbs%d' % i for i in range(7)] + ['eaves', 'sign', 'windows', 'entrance'])
+        return USE_BL and all(os.path.exists(os.path.join(DayToNightBL.N, 'basis_%s.npy' % g))
+                              for g in ['bulbs%d' % i for i in range(7)] + ['eaves', 'entrance'])
 
     def __init__(self, t_start=0.0, t_hold=0.80, k0=0.0, k1=1.0):
-        os.environ.setdefault('OPENCV_IO_ENABLE_OPENEXR', '1')
         N = self.N
         J = json.load(open(os.path.join(N, 'lights.json')))
         day = cv2.imread(os.path.join(N, 'tex_day.png'))[..., ::-1].astype(np.float32) / 255
@@ -331,11 +333,22 @@ class DayToNightBL(Shot):
         yy = np.linspace(0, 1, self.h, dtype=np.float32)[:, None, None]
         self.yy = np.clip(yy / 0.55, 0, 1)                   # 空の上（0）→ 屋根の高さあたり（1）
         self.B = {}
-        for g in ['bulbs%d' % i for i in range(7)] + ['eaves', 'sign', 'windows', 'entrance']:
-            b = cv2.imread(os.path.join(N, 'basis_%s.exr' % g), cv2.IMREAD_UNCHANGED)[..., 2::-1].astype(np.float32)
+        rd = lambda n: cv2.imread(os.path.join(N, n), cv2.IMREAD_UNCHANGED).astype(np.float32)[..., None] / 65535
+        self.halo, self.win = rd('halo.png'), rd('windows.png')
+        # 電球の芯：小さなやわらかい点（7 組）
+        yy, xx = np.mgrid[0:self.h, 0:self.w].astype(np.float32)
+        self.cores = [np.zeros((self.h, self.w), np.float32) for _ in range(7)]
+        nb0 = len(J['bulbs'])
+        for j, (bx, by) in enumerate(J['bulbs']):
+            x0, y0 = int(bx) - 12, int(by) - 12
+            sl = (slice(max(0, y0), y0 + 25), slice(max(0, x0), x0 + 25))
+            self.cores[j * 7 // nb0][sl] += np.exp(-((xx[sl] - bx) ** 2 + (yy[sl] - by) ** 2) / (2 * 2.6 ** 2))
+        self.cores = [c[..., None] for c in self.cores]
+        for g in ['bulbs%d' % i for i in range(7)] + ['eaves', 'entrance']:
+            b = np.load(os.path.join(N, 'basis_%s.npy' % g)).astype(np.float32)      # sg_night.py が EXR から変換
             if b.shape[:2] != (self.h, self.w):
                 b = cv2.resize(b, (self.w, self.h), interpolation=cv2.INTER_LINEAR)
-            self.B[g] = np.maximum(b, 0)
+            self.B[g] = np.maximum(b, 0) / 0.5                # sg_night.GREY
         xs = [x for x, _ in J['bulbs']]
         nb = len(xs)
         for i in range(7):
@@ -362,13 +375,23 @@ class DayToNightBL(Shot):
         hor = self._key(t, [(0.0, (1, 1, 1)), (0.40, (1.25, 0.74, 0.44)), (0.68, (0.60, 0.40, 0.46)),
                             (1.0, (0.10, 0.13, 0.27))])
         skc = top * (1 - self.yy) + hor * self.yy
-        lin = self.alb * (amb * (1 - self.sky) + skc * self.sky)
+        def on_(g):
+            x = np.clip((t - self.T_ON[g]) / 0.10, 0, 1)
+            return x * x * (3 - 2 * x)                   # ふっと灯る（ちらつかせない）
+
+        light = amb * (1 - self.sky) + skc * self.sky
         for g, b in self.B.items():
-            key = 'bulbs' if g.startswith('bulbs') else g
-            on = np.clip((t - self.T_ON[g]) / 0.10, 0, 1)
-            on = on * on * (3 - 2 * on)                  # ふっと灯る（ちらつかせない）
-            if on > 0:
-                lin = lin + b * (self.GAIN[key] * on)
+            o = on_(g)
+            if o > 0:
+                light = light + b * (self.GAIN['bulbs' if g.startswith('bulbs') else g] * o)
+        lin = self.alb * light
+        # 光るもの（写真の色に関係なく見える光）：看板のうしろの壁の光・窓・電球の芯
+        lin = lin + self.halo * self.WARM * (self.E_GAIN['sign'] * on_('sign'))
+        lin = lin + self.win * self.WARM * (self.E_GAIN['windows'] * on_('windows'))
+        for i, c in enumerate(self.cores):
+            o = on_('bulbs%d' % i)
+            if o > 0:
+                lin = lin + c * self.BULB * (self.E_GAIN['cores'] * o)
         out = lin_to_srgb(lin)
         hi = np.clip(out - 0.70, 0, None)                # 光の芯を 0.85 で丸める（白く飛ばさない）
         return np.where(out > 0.70, 0.70 + 0.15 * (1 - np.exp(-hi / 0.15)), out).astype(np.float32)
