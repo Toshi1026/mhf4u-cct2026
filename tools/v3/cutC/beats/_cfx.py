@@ -304,6 +304,9 @@ BL_PLATES = os.environ.get('MAZE_BL_CRATER', os.path.join(core.OUT, 'blender', '
 USE_BL = os.environ.get('MAZE_USE_BL', '1') == '1'
 
 
+BL_GAIN = np.array([1.32, 1.22, 1.27], np.float32)
+
+
 def bl_plate(fa):
     """Blender で描いた板（tools/v3/blender/crater_scene.py → exports/v3/blender/crater/plates/NNNNN.png）。
     あればそれを使う（地面・クレーター・地割れ・かたまり・ゾウ・砂煙まで入っている）。大きさが違えば 1080×1920 へ。"""
@@ -316,7 +319,12 @@ def bl_plate(fa):
     im = im[..., ::-1].astype(np.float32) / (65535.0 if im.dtype == np.uint16 else 255.0)
     if im.shape[:2] != (H, W):
         im = cv2.resize(im, (W, H), interpolation=cv2.INTER_LANCZOS4)
-    return np.clip(im, 0, 1)
+    # 明るさ・色をこれまでの絵にそろえる（線形の光で掛ける。2026-12-09：板はこれまでより 2〜3 割暗く、少し青かった。
+    # そのままだと C05 → C06 のつなぎで明るさの段差が 0.1 を超える）
+    im = np.clip(im, 0, 1)
+    lin = np.where(im <= 0.04045, im / 12.92, ((im + 0.055) / 1.055) ** 2.4) * BL_GAIN
+    lin = np.clip(lin, 0, 1)
+    return np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055).astype(np.float32)
 
 
 def frame_C(beat, i, extra=None, shot='C', smoke=1.0):
