@@ -10,6 +10,7 @@
        そのときの速さも T の最初の速さ（拡大の速さ 0、中心が北へ 20.6 px/フレーム）にそろえる。
 """
 import math
+import os
 
 import cv2
 import numpy as np
@@ -226,8 +227,91 @@ def sun_dir():
     return _S['sun']
 
 
+# ---------------------------------------------------------------- Blender の板（tools/v3/blender/earth_scene.py）
+BL_PLATES = os.environ.get('MAZE_BL_EARTH', os.path.join(os.path.dirname(__file__), '..', '..', '..', '..', 'exports', 'v3',
+                                                          'blender', 'earth', 'plates'))
+USE_BL = os.environ.get('MAZE_USE_BL', '1') != '0'
+BL_X0, BL_X1 = 20.0, 32.0             # この間で Blender の板 → これまでの地球へ溶かす（平面の重みが立ち上がる前）
+BL_GRADE = (0.35, 0.9)                # 旧い地球の色へ寄せる強さ（C08 の頭 → 溶かし終わり）
+
+
+def _bl_plate(k):
+    if not USE_BL or k >= BL_X1:
+        return None
+    p = os.path.join(BL_PLATES, '%05d.png' % (_a10() + k))
+    if not os.path.exists(p):
+        return None
+    im = cv2.imread(p, cv2.IMREAD_UNCHANGED)
+    im = im[..., 2::-1].astype(np.float32) / (65535.0 if im.dtype == np.uint16 else 255.0)
+    if im.shape[:2] != (H, W):
+        im = cv2.resize(im, (W, H), interpolation=cv2.INTER_LANCZOS4)
+    return np.clip(im, 0, 1)
+
+
+def _a10():
+    if 'a10' not in _S:
+        import timeline_c as TL
+        _S['a10'] = next(b for b in TL.load() if b['key'] == '10')['f0']
+    return _S['a10']
+
+
+def _grade_to(src, ref, masks, k_amt):
+    """src の色（Lab の平均・ばらつき）を、同じ場所（masks：海・陸）の ref の色へ k_amt だけ寄せる。"""
+    if k_amt <= 0:
+        return src
+    s8 = cv2.cvtColor(np.clip(src, 0, 1), cv2.COLOR_RGB2LAB)
+    r8 = cv2.cvtColor(np.clip(ref, 0, 1), cv2.COLOR_RGB2LAB)
+    out = s8.copy()
+    tot = np.zeros(src.shape[:2], np.float32)
+    acc = np.zeros_like(s8)
+    for m in masks:
+        if m.sum() < 500:
+            continue
+        sel = m > 0.5
+        mu_s, sd_s = s8[sel].mean(0), s8[sel].std(0) + 1e-3
+        mu_r, sd_r = r8[sel].mean(0), r8[sel].std(0) + 1e-3
+        sd_t = sd_s + (sd_r - sd_s) * k_amt
+        mu_t = mu_s + (mu_r - mu_s) * k_amt
+        acc += ((s8 - mu_s) / sd_s * sd_t + mu_t) * m[..., None]
+        tot += m
+    sel = tot > 1e-3
+    out[sel] = acc[sel] / tot[sel, None] * np.minimum(tot[sel, None], 1) + s8[sel] * (1 - np.minimum(tot[sel, None], 1))
+    return np.clip(cv2.cvtColor(out, cv2.COLOR_LAB2RGB), 0, 1)
+
+
+def _earth_bl(k, plate, star_a):
+    """Blender の板の 1 枚：旧い地球（同じカメラ）で海・陸を分けて色を寄せ、太陽（画面の上の円盤とにじみ）を足し、
+    BL_X0〜BL_X1 で旧い地球へ溶かす。"""
+    rgb_o, info = _earth_old(k, star_a)
+    k08 = offsets()[0]
+    t = min(max((k - k08) / float(BL_X0 - k08), 0.0), 1.0)
+    amt = BL_GRADE[0] + (BL_GRADE[1] - BL_GRADE[0]) * t
+    cov, wa = info['cov'], info['water']
+    land = np.clip(cov - wa, 0, 1)
+    f = _grade_to(plate, rgb_o, [np.clip(wa, 0, 1), land], amt)
+    c = info['cam']
+    sk = 1.0 - float(RR.smoothstep(PITCH_IN * 0.25, PITCH_IN * 1.1, space_pitch(k))) * 0.9 if k <= 0 else 1.0
+    g, q = GL.sun_glow(c, sun_dir(), sk)
+    if g is not None:
+        lin = np.where(f <= 0.04045, f / 12.92, ((f + 0.055) / 1.055) ** 2.4)
+        lin = lin + np.asarray(GL.R.SUN_RGB, np.float32) * (g * (1 - 0.7 * cov))[..., None]
+        lin = np.clip(lin, 0, 1)
+        f = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055).astype(np.float32)
+    x = float(RR.smoothstep(BL_X0, BL_X1, k))
+    if x > 0:
+        f = f * (1 - x) + rgb_o * x
+    return f, info
+
+
 # ---------------------------------------------------------------- 1 枚
 def earth(k, star_a=1.0):
+    plate = _bl_plate(k)
+    if plate is not None:
+        return _earth_bl(k, plate, star_a)
+    return _earth_old(k, star_a)
+
+
+def _earth_old(k, star_a=1.0):
     """フレーム k の地球（文字・悪役なし、仕上げ前の sRGB）。戻り値：(f, info)。info：zl, water, plan_w, cam。"""
     zl = zl_of(k)
     pw = float(RR.smoothstep(PL0, PL1, zl)) if k >= K_NADIR else 0.0

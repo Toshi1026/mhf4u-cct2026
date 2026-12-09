@@ -768,4 +768,5 @@ def main():
         print('PLATE %d %s %.1fs' % (fr['f'], fr['shot'], time.time() - t), flush=True)
 
 
-main()
+if __name__ == '__main__':
+    main()
