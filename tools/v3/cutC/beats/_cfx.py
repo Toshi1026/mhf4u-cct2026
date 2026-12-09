@@ -347,6 +347,36 @@ def bl_plate_B(fa):
     return np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055).astype(np.float32)
 
 
+BL_PUNCH = os.environ.get('MAZE_BL_PUNCH', os.path.join(core.OUT, 'blender', 'punch'))
+
+
+def _rgba16(p, gain):
+    im = cv2.imread(p, cv2.IMREAD_UNCHANGED)
+    im = im[..., [2, 1, 0, 3]].astype(np.float32) / (65535.0 if im.dtype == np.uint16 else 255.0)
+    if im.shape[:2] != (H, W):
+        im = cv2.resize(im, (W, H), interpolation=cv2.INTER_LANCZOS4)
+    im = np.clip(im, 0, 1)
+    rgb = im[..., :3]
+    lin = np.clip(np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4) * gain, 0, 0.82)
+    im[..., :3] = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055)
+    return im
+
+
+def bl_punch(fa):
+    """ショット A（03 の爆発）の Blender の板（tools/v3/blender/punch_scene.py）：(地面の穴と影, 奥のかたまり, 手前のかたまり) の RGBA（sRGB・まっすぐなα）。"""
+    if not USE_BL:
+        return None
+    ps = [os.path.join(BL_PUNCH, d, '%05d.png' % fa) for d in ('ground', 'far', 'near')]
+    if not all(os.path.exists(p) for p in ps):
+        return None
+    return tuple(_rgba16(p, BL_GAIN) for p in ps)
+
+
+def over(f, rgba):
+    a = rgba[..., 3:]
+    return f * (1 - a) + rgba[..., :3] * a
+
+
 def frame_C(beat, i, extra=None, shot='C', smoke=1.0):
     """ショット C（または D：05 の中をのぞく画）の 1 フレーム（sRGB）と、そのときの (cam, Mm)。
     extra(f, cam, Mm, g)：砂煙の手前に描く物（05 のゾウ）。smoke：くすぶる煙の濃さ。

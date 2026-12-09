@@ -210,7 +210,7 @@ def setup(sc, o, w, h):
     cy.use_denoising = True
     cy.denoiser = 'OPENIMAGEDENOISE'
     cy.max_bounces = 12
-    cy.volume_bounces = 4                        # 何度も散る光：雲の中が明るく、ふちが銀色に
+    cy.volume_bounces = 3                        # 何度も散る光：雲の中が明るく、ふちが銀色に
     cy.transparent_max_bounces = 16
     cy.volume_step_rate = 1.5
     cy.volume_max_steps = 512
@@ -266,6 +266,8 @@ def main():
     keys = list(SPECS) if not o['only'] else o['only'].split(',')
     os.makedirs(o['out'], exist_ok=True)
     for k in keys:
+        if not o['only'] and os.path.exists(os.path.join(o['out'], k + '.npy')):
+            continue
         render_one(k, SPECS[k], o)
 
 

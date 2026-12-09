@@ -429,12 +429,20 @@ def shot_A(i, T):
             m = R.smoothstep(Rs + 0.6, Rs - 0.6, rmap[y0:y1])[..., None]
             f[y0:y1] = f[y0:y1] * (1 - m) + flat[y0:y1] * m
     f = put_dimple_grass(f, i, T)
-    f = ground_fx(f, i, T)
+    bp = CF.bl_punch(CF.anchors()[0] + i) if k >= 0 else None     # Blender の立体のかたまり・穴（あれば）
+    if bp is None:
+        f = ground_fx(f, i, T)
     items = blast_items(i, T)
+    if bp is not None:
+        items = [it for it in items if it[1] != 'c']
     d0 = geom()['dist']
     far = [it for it in items if it[0] >= d0]
     near = [it for it in items if it[0] < d0]
+    if bp is not None:
+        f = CF.over(f, bp[0])                          # 地面の穴・草に落ちるかたまりの影
     f = BL.draw_sorted(f, far)
+    if bp is not None:
+        f = CF.over(f, bp[1])                          # 奥のかたまり（これまでどおり砂煙の上）
     f = put_villain(f, i, T)
     f = put_fist(f, i, T)
     # 手前の草：当たる前は板、当たったあとはなぎ倒れた板とまぜる
@@ -452,6 +460,8 @@ def shot_A(i, T):
     ya = _C.setdefault('fr_y0', int(np.argmax(_C['front0'][..., 3].max(1) > 0.003)))
     f[ya:] = f[ya:] * (1 - fr[ya:, :, 3:]) + fr[ya:, :, :3] * fr[ya:, :, 3:]
     f = BL.draw_sorted(f, near)
+    if bp is not None:
+        f = CF.over(f, bp[2])                          # 手前のかたまり
     # 打ち上がった悪役のうしろの空気の筋
     g = geom()
     if k >= 0:
