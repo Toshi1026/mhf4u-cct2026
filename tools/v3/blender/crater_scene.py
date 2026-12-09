@@ -464,47 +464,125 @@ def rock_mesh(name, seed, squash=0.8):
 
 
 def elephant_mesh():
-    """アフリカゾウ（長さ 約 6.2m、肩の高さ 約 3.3m）。重ねた形（体・頭・鼻・耳・脚・牙・尾）を 1 つのメッシュに。原点は足もとの中心、+x が頭。"""
+    """アフリカゾウ（長さ 約 6.2m、肩の高さ 約 3.3m）。原点は足もとの中心、+x が頭。戻り値：(体のメッシュ, 牙のメッシュ)。
+    体・頭・脚はメタボール（なめらかにつながる塊）→ メッシュ。鼻と尾は細くなる管、耳は大きく薄い板（厚み 7cm）。
+    2026-12-09：重ねた楕円の形は遠くから「羊の群れ」に見えたため作り直し（大きな耳・垂れた鼻・牙・太い脚がはっきり出る形）。"""
     import bmesh
+    from mathutils import Euler, Matrix
+    sc = bpy.context.scene
+    mb = bpy.data.metaballs.new('elm')
+    mb.resolution = mb.render_resolution = 0.07
+    mb.threshold = 0.6
+
+    def ball(co, r, kind='BALL', size=None, rot=None, stiff=2.0):
+        e = mb.elements.new(type=kind)
+        e.co, e.radius, e.stiffness = co, r, stiff
+        if size:
+            e.size_x, e.size_y, e.size_z = size
+        if rot is not None:
+            e.rotation = Euler(rot).to_quaternion()
+
+    ball((0.05, 0, 2.15), 1.0, 'ELLIPSOID', (1.85, 1.12, 1.05))      # 胴
+    ball((-1.05, 0, 2.0), 1.0, 'ELLIPSOID', (0.95, 1.0, 1.0))         # 腰
+    ball((0.95, 0, 2.3), 1.0, 'ELLIPSOID', (1.0, 1.05, 1.1))          # 肩（いちばん高い）
+    ball((2.05, 0, 2.55), 1.0, 'ELLIPSOID', (0.72, 0.62, 0.82))       # 頭
+    ball((2.15, 0, 3.0), 0.55, stiff=2.5)                             # 額
+    for s in (-1, 1):
+        for x in (1.0, -1.05):
+            ball((x, 0.50 * s, 0.95), 0.62, 'CAPSULE', (0.85, 0, 0), rot=(0, math.pi / 2, 0), stiff=3.0)   # 脚
+    ob = bpy.data.objects.new('elm', mb)
+    sc.collection.objects.link(ob)
+    bpy.ops.object.select_all(action='DESELECT')
+    bpy.context.view_layer.objects.active = ob
+    ob.select_set(True)
+    bpy.ops.object.convert(target='MESH')
+    body = bpy.context.active_object
     bm = bmesh.new()
 
-    def ell(c, r, rot=(0, 0, 0), seg=20, ring=12):
-        m = bmesh.ops.create_uvsphere(bm, u_segments=seg, v_segments=ring, radius=1.0)
-        vs = m['verts']
-        from mathutils import Matrix, Euler
-        M = Matrix.Translation(c) @ Euler(rot).to_matrix().to_4x4() @ Matrix.Diagonal((r[0], r[1], r[2], 1))
-        bmesh.ops.transform(bm, matrix=M, verts=vs)
+    def tube(pts, rads, seg=10):
+        rings = []
+        for i, (p, r) in enumerate(zip(pts, rads)):
+            p = Vector(p)
+            d = (Vector(pts[min(i + 1, len(pts) - 1)]) - Vector(pts[max(i - 1, 0)])).normalized()
+            q = Vector((0, 0, 1)).rotation_difference(d)
+            rings.append([bm.verts.new(p + q @ Vector((r * math.cos(a), r * math.sin(a), 0)))
+                          for a in [2 * math.pi * k / seg for k in range(seg)]])
+        for r0, r1 in zip(rings, rings[1:]):
+            for k in range(seg):
+                bm.faces.new((r0[k], r0[(k + 1) % seg], r1[(k + 1) % seg], r1[k]))
+        bm.faces.new(rings[-1][::-1])
 
-    def cyl(p0, p1, r0, r1, seg=12):
-        from mathutils import Matrix
+    tube([(2.55, 0, 2.75), (2.80, 0, 2.35), (2.92, 0, 1.85), (2.98, 0, 1.35), (3.0, 0, 0.9), (3.05, 0, 0.55),
+          (3.18, 0, 0.32), (3.32, 0, 0.30)], [0.36, 0.33, 0.27, 0.22, 0.18, 0.15, 0.13, 0.11])     # 鼻
+    tube([(-2.0, 0, 2.45), (-2.15, 0, 1.9), (-2.2, 0, 1.3)], [0.07, 0.05, 0.04], seg=6)          # 尾
+    for s in (-1, 1):                                                                          # 耳
+        n, c = 18, Vector((1.62, 0.78 * s, 2.55))
+        vs = []
+        for k in range(n):
+            a = 2 * math.pi * k / n
+            x, z = 0.55 * math.cos(a), 0.85 * math.sin(a) - 0.1 * max(0, -math.sin(a))
+            vs.append(bm.verts.new(c + Euler((0, 0, -0.55 * s)).to_matrix() @
+                                   Vector((x, 0.02 * s + 0.10 * s * (1 - abs(math.cos(a))), z))))
+        bm.faces.new(vs if s > 0 else vs[::-1])
+    me = bpy.data.meshes.new('parts')
+    bm.to_mesh(me)
+    bm.free()
+    po = bpy.data.objects.new('parts', me)
+    sc.collection.objects.link(po)
+    po.modifiers.new('sol', 'SOLIDIFY').thickness = 0.07
+    bm = bmesh.new()
+
+    def cyl(p0, p1, r0, r1, seg=8):
         p0, p1 = Vector(p0), Vector(p1)
         d = p1 - p0
         m = bmesh.ops.create_cone(bm, cap_ends=True, segments=seg, radius1=r0, radius2=r1, depth=d.length)
         q = Vector((0, 0, 1)).rotation_difference(d.normalized())
-        M = Matrix.Translation((p0 + p1) / 2) @ q.to_matrix().to_4x4()
-        bmesh.ops.transform(bm, matrix=M, verts=m['verts'])
+        bmesh.ops.transform(bm, matrix=Matrix.Translation((p0 + p1) / 2) @ q.to_matrix().to_4x4(), verts=m['verts'])
 
-    ell((0.1, 0, 2.30), (1.95, 1.15, 1.22))          # 胴
-    ell((-0.9, 0, 2.15), (1.25, 1.05, 1.10))         # 腰
-    ell((0.9, 0, 2.55), (1.10, 1.05, 1.05))          # 肩
-    ell((2.05, 0, 2.85), (0.80, 0.70, 0.88))         # 頭
-    # 鼻：先へ細くなり、少し前へ曲がる
-    pts = [(2.65, 0, 2.55), (2.85, 0, 2.0), (2.95, 0, 1.45), (3.0, 0, 0.95), (3.12, 0, 0.55)]
-    rr = [0.34, 0.27, 0.21, 0.16, 0.12]
-    for a, b, ra, rb in zip(pts[:-1], pts[1:], rr[:-1], rr[1:]):
-        cyl(a, b, ra, rb)
-    for s in (-1, 1):
-        ell((1.70, 0.95 * s, 2.75), (0.62, 0.09, 0.95), rot=(0.10 * s, 0.15, -0.55 * s))  # 耳（アフリカゾウの大きな耳）
-        cyl((2.55, 0.33 * s, 2.35), (3.25, 0.42 * s, 2.05), 0.10, 0.04, seg=8)         # 牙
-        for x in (1.05, -1.15):
-            cyl((x, 0.55 * s, 0.0), (x, 0.55 * s, 2.0), 0.36, 0.42)                     # 脚
-    cyl((-2.05, 0, 2.5), (-2.35, 0, 1.3), 0.08, 0.05, seg=6)                            # 尾
-    me = bpy.data.meshes.new('elephant')
-    bm.to_mesh(me)
+    for s in (-1, 1):                                                                          # 牙
+        cyl((2.55, 0.30 * s, 2.15), (3.0, 0.38 * s, 1.70), 0.10, 0.07)
+        cyl((3.0, 0.38 * s, 1.70), (3.3, 0.36 * s, 1.78), 0.07, 0.025)
+    tusk = bpy.data.meshes.new('tusk')
+    bm.to_mesh(tusk)
     bm.free()
-    for p in me.polygons:
+    bpy.ops.object.select_all(action='DESELECT')
+    po.select_set(True)
+    body.select_set(True)
+    bpy.context.view_layer.objects.active = body
+    bpy.ops.object.convert(target='MESH')
+    bpy.ops.object.join()
+    em = body.data
+    for p in em.polygons:
         p.use_smooth = True
-    return me
+    sc.collection.objects.unlink(body)
+    return em, tusk
+
+
+def elephant_material():
+    """ゾウの肌：濃い灰褐色（日なたで灰色、影で黒っぽく）、しわ（細かい縞の凹凸）、背中に少し乾いた土ぼこり。1 頭ずつ色を少し変える。"""
+    mat = bpy.data.materials.new('elephant')
+    nb = NB(mat)
+    pos = nb.node('ShaderNodeTexCoord').outputs['Object']
+    oi = nb.node('ShaderNodeObjectInfo')
+    base = nb.ramp(nb.noise(pos, 1.5, 4, 0.6), [(0.35, srgb('6F6860')), (0.65, srgb('878077'))])
+    nrm = nb.node('ShaderNodeNewGeometry').outputs['Normal']
+    up = nb.sep(nrm)[2]
+    dust = nb.math('MULTIPLY', nb.smooth(0.55, 0.95, up), nb.noise(pos, 3.0, 3, 0.5))
+    col = nb.mix(nb.math('MULTIPLY', dust, 0.55), base, srgb('A89A86'))
+    col = nb.scale_rgb(col, nb.math('ADD', 0.85, nb.math('MULTIPLY', oi.outputs['Random'], 0.30)))
+    bsdf = nb.node('ShaderNodeBsdfPrincipled', in_Roughness=0.88)
+    nb.link(col, bsdf.inputs['Base Color'])
+    wr = nb.node('ShaderNodeTexWave', wave_type='BANDS', bands_direction='Z')
+    wr.inputs['Scale'].default_value = 9.0
+    wr.inputs['Distortion'].default_value = 6.0
+    wr.inputs['Detail'].default_value = 3.0
+    nb.link(pos, wr.inputs['Vector'])
+    bp = nb.node('ShaderNodeBump', in_Strength=0.45, in_Distance=0.03)
+    nb.link(nb.math('ADD', wr.outputs['Fac'], nb.noise(pos, 12.0, 4, 0.6)), bp.inputs['Height'])
+    nb.link(bp.outputs[0], bsdf.inputs['Normal'])
+    out = nb.node('ShaderNodeOutputMaterial')
+    nb.link(bsdf.outputs[0], out.inputs['Surface'])
+    return mat
 
 
 def build(sc, geo, meta):
@@ -548,14 +626,18 @@ def build(sc, geo, meta):
         col.objects.link(ob)
         chunks.append(ob)
     # ゾウ
-    em = elephant_mesh()
-    em.materials.append(solid_material('elephant', ('A39C92', 'C2BBB0'), rough=0.85, noise_scale=6.0, bump=0.6))
+    em, tm = elephant_mesh()
+    em.materials.append(elephant_material())
+    tm.materials.append(solid_material('ivory', ('CFC6B2', 'E2DACA'), rough=0.5, noise_scale=4.0, bump=0.1))
     ecol = bpy.data.collections.new('elephants')
     sc.collection.children.link(ecol)
     rng = np.random.default_rng(250)
     els = []
     for j, (x, z, y, lf, kind, s) in enumerate(geo['el']):
         ob = bpy.data.objects.new('el%03d' % j, em)
+        tk = bpy.data.objects.new('tk%03d' % j, tm)
+        tk.parent = ob
+        ecol.objects.link(tk)
         p = B((x, y, z))
         th = math.atan2(p.y, p.x)
         yaw = th + math.pi / 2 * (1 if kind % 2 else -1) + rng.normal(0, 0.35)
@@ -564,7 +646,43 @@ def build(sc, geo, meta):
         ob.location = p
         ecol.objects.link(ob)
         els.append((ob, p, float(lf), s * 6.2 / 6.3))
+    scatter_rubble(sc, geo, meta)
     return V, vols, chunks, els
+
+
+def scatter_rubble(sc, geo, meta, n=2600):
+    """吹き飛んで落ちた岩・土のかたまり（動かない）：放出物の上（縁の近くほど多く・大きい）と、クレーターの底に少し。
+    大きさはべき分布（0.25〜2.4m）。12 種の岩の形を使い回す（インスタンス）。"""
+    cr = meta['crater']
+    Hm, ej, bowl = geo['Hm'], geo['ej'], geo['bowl']
+    n0, cell = Hm.shape[0], cr['cell']
+    rng = np.random.default_rng(2026)
+    yy, xx = np.mgrid[0:n0, 0:n0]
+    c = lambda i: (i - n0 / 2 + 0.5) * cell
+    r = np.hypot(c(xx), c(yy))
+    rim = np.exp(-((r - cr['Rr'] * 1.05) / (cr['Rr'] * 0.35)) ** 2)
+    w = ej * (1 - bowl) * (0.35 + rim) + 0.08 * bowl
+    w = (w / w.sum()).ravel()
+    idx = rng.choice(w.size, n, p=w)
+    iy, ix = np.divmod(idx, n0)
+    mats = [solid_material('rub_rock', ('5A554F', '8C867D'), rough=0.85), solid_material('rub_soil', ('4A3D31', '75644F'))]
+    meshes = [rock_mesh('rub%d' % k, 900 + k, squash=rng.uniform(0.45, 0.85)) for k in range(12)]
+    for k, m in enumerate(meshes):
+        m.materials.append(mats[k % 2])
+    col = bpy.data.collections.new('rubble')
+    sc.collection.children.link(col)
+    u = rng.random(n)
+    size = 0.25 * (1 - u * (1 - (0.25 / 2.4) ** 1.6)) ** (-1 / 1.6)        # べき分布（小さいものが多い）
+    size *= 1 + 0.6 * rim.ravel()[idx]
+    for j in range(n):
+        x, y = c(ix[j] + rng.uniform(-0.5, 0.5)), -c(iy[j] + rng.uniform(-0.5, 0.5))
+        z = float(Hm[iy[j], ix[j]])
+        ob = bpy.data.objects.new('rub%04d' % j, meshes[j % 12])
+        sz = float(size[j])
+        ob.scale = (sz, sz * rng.uniform(0.7, 1.1), sz * rng.uniform(0.5, 0.9))
+        ob.rotation_euler = tuple(rng.uniform(0, 2 * math.pi, 3))
+        ob.location = (x, y, z - 0.25 * sz)
+        col.objects.link(ob)
 
 
 def keyframe(sc, geo, meta, chunks, els, frames):
