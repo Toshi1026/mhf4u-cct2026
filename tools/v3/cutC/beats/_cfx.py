@@ -327,6 +327,26 @@ def bl_plate(fa):
     return np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055).astype(np.float32)
 
 
+BL_PLATES_B = os.environ.get('MAZE_BL_CLOUDHOLE', os.path.join(core.OUT, 'blender', 'cloudhole', 'plates'))
+BL_GAIN_B = np.array([1.0, 1.0, 1.0], np.float32)
+
+
+def bl_plate_B(fa):
+    """ショット B（03、見上げた雲の層の穴）の Blender の板（tools/v3/blender/cloudhole_scene.py）。なければ None。"""
+    if not USE_BL:
+        return None
+    p = os.path.join(BL_PLATES_B, '%05d.png' % fa)
+    if not os.path.exists(p):
+        return None
+    im = cv2.imread(p, cv2.IMREAD_UNCHANGED)
+    im = im[..., ::-1].astype(np.float32) / (65535.0 if im.dtype == np.uint16 else 255.0)
+    if im.shape[:2] != (H, W):
+        im = cv2.resize(im, (W, H), interpolation=cv2.INTER_LANCZOS4)
+    im = np.clip(im, 0, 1)
+    lin = np.clip(np.where(im <= 0.04045, im / 12.92, ((im + 0.055) / 1.055) ** 2.4) * BL_GAIN_B, 0, 1)
+    return np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055).astype(np.float32)
+
+
 def frame_C(beat, i, extra=None, shot='C', smoke=1.0):
     """ショット C（または D：05 の中をのぞく画）の 1 フレーム（sRGB）と、そのときの (cam, Mm)。
     extra(f, cam, Mm, g)：砂煙の手前に描く物（05 のゾウ）。smoke：くすぶる煙の濃さ。

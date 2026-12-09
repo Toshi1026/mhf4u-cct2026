@@ -70,13 +70,46 @@ CLOUDS = [  # (高さ km, x, 幅 px, seed, 塔の数, 奥行き)
     (1.55, 1000, 700, 40, 5, 0.7), (2.30, -80, 660, 41, 4, 0.7)]
 
 
+# Blender の体積の積雲（tools/v3/blender/cloud_sprites.py の書き出し）。あれば使い、雲の数も足して層を埋める
+import os
+BL_CLOUDS = os.environ.get('MAZE_BL_CLOUDS', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..',
+                                                           'exports', 'v3', 'blender', 'clouds'))
+USE_BL = os.environ.get('MAZE_USE_BL', '1') != '0' and os.path.exists(os.path.join(BL_CLOUDS, 'cl0.npy'))
+CLOUDS_BL = [  # 追加（Blender のときだけ）：奥の大きなかたまり・遠くの平たい雲
+    (1.85, 380, 560, 51, 4, 1.8), (2.40, 1020, 420, 52, 3, 1.8), (1.60, 40, 400, 53, 3, 1.8), (2.15, 620, 520, 54, 4, 1.8),
+    (1.80, 960, 300, 55, 2, 3.0), (2.25, 240, 320, 56, 2, 3.0), (2.60, 700, 280, 57, 2, 3.0), (1.65, 560, 260, 58, 2, 3.0)]
+
+
+def cloud_list():
+    return CLOUDS + (CLOUDS_BL if USE_BL else [])
+
+
+def _bl_key(i):
+    return 'cl%d' % i if i < len(CLOUDS) else 'cx%d' % (i - len(CLOUDS))
+
+
+def _cap(prem, a, k=0.80):
+    st = prem / np.maximum(a, 1e-4)[..., None]
+    l = R.luma(st)
+    lc = np.where(l > 0.55, 0.55 + (k - 0.55) * (1 - np.exp(-(l - 0.55) / (k - 0.55))), l)
+    st = st * (lc / np.maximum(l, 1e-5))[..., None]
+    return (st * a[..., None]).astype(np.float32)
+
+
 def _cloud(i):
     key = 'cl%d' % i
     if key not in _S:
-        a, x, w, sd, tw, d = CLOUDS[i]
-        p, al = BE._cloud(w, sd, tw, detail=0.6)
-        if d >= 1.8:                                     # 奥の雲：かすませる（空の色へ）
-            pass
+        a, x, w, sd, tw, d = cloud_list()[i]
+        path = os.path.join(BL_CLOUDS, _bl_key(i) + '.npy')
+        if USE_BL and os.path.exists(path):
+            rgba = np.load(path).astype(np.float32)
+            h = int(w * 0.62)
+            if rgba.shape[:2] != (h, w):
+                rgba = cv2.resize(rgba, (w, h), interpolation=cv2.INTER_AREA)
+            al = np.clip(rgba[..., 3], 0, 1)
+            p = _cap(np.maximum(rgba[..., :3], 0), al)
+        else:
+            p, al = BE._cloud(w, sd, tw, detail=0.6)
         _S[key] = (p, al)
     return _S[key]
 
@@ -99,9 +132,10 @@ def _put_prem(f_lin, prem, a, x0, y0, haze_col=None, haze=0.0):
 
 def clouds(f_lin, cam_a, vy=0.0):
     """積雲の層。vy：1 フレームの縦の動き（px、手前の段ほど大きくぶらす）。"""
-    order = sorted(range(len(CLOUDS)), key=lambda i: -CLOUDS[i][5])
+    CL = cloud_list()
+    order = sorted(range(len(CL)), key=lambda i: -CL[i][5])
     for i in order:
-        a, x, w, sd, tw, d = CLOUDS[i]
+        a, x, w, sd, tw, d = CL[i]
         yb = y_of(a, cam_a, d)                           # 雲の底の高さ
         p, al = _cloud(i)
         h = al.shape[0]

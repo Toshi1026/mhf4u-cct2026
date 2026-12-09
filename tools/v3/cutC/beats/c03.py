@@ -479,7 +479,8 @@ def shot_B(i, T):
     k_in = 3                                         # 悪役の点が雲に届くフレーム
     hr = 0.0 if k < k_in else 400.0 * (1 - math.exp(-(k - k_in + 0.6) / 3.2))
     rp = min(1.0, max(0.0, (k - k_in) / 3.0))
-    f = SH.frame_B(hr, rp, t=k / core.FPS).copy()
+    bp = CF.bl_plate_B(CF.anchors()[0] + i)
+    f = bp.copy() if bp is not None else SH.frame_B(hr, rp, t=k / core.FPS).copy()
     # 悪役の点（下から雲の穴のまんなかへ。うしろに白い筋）
     c, _ = SH.CAM_B.project(np.array([[0.0, F_ALT(), 0.0]]))
     c = c[0]
