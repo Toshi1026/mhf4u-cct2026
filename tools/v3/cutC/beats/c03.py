@@ -450,7 +450,11 @@ def shot_A(i, T):
     if k >= 0 and Rs >= 0.5:
         if 'front1' not in _C:
             f1 = SH.front_A(0.0, flat_fn=lambda X, Z: np.ones_like(X))
-            _C['front1'] = np.dstack([R.srgb(f1[..., :3]), f1[..., 3:]])
+            # なぎ倒れた手前の草：寝た葉の先が横一列にそろって「横の筋」に見えた（2026-12-10 レビュー）→ ぼかして薄く
+            f1 = np.dstack([R.srgb(f1[..., :3]), f1[..., 3:]])
+            f1 = cv2.GaussianBlur(f1, (0, 0), sigmaX=6.0, sigmaY=3.0)
+            f1[..., 3] *= 0.45
+            _C['front1'] = f1
         rmap = SH.flat_A()[1]
         y0, y1 = _rows(Rs + 1.0)
         fr = _C['front0'].copy()
