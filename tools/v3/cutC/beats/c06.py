@@ -321,6 +321,7 @@ def villain(f, i, n, k08):
     kk = k08 - n07 - (n - i)
     r, x0, y0 = V.rgba(x, y, sc, FA.tumble_ang(kk), V.pose('tumble'), kk / 30.0, env=V.SKY_ENV)
     f = CO.speed_lines(f, x, y, i, 0.7, spread=120.0)
+    _T['vl'] = (r, x0, y0)
     return M.put_rgba(f, r, x0, y0)
 
 
@@ -380,6 +381,8 @@ def render(beat, ctx):
             Bd = Bd.blur(1.0 + 10 * ex)
         f = Bd.put(f, alpha=1.0 - ex, dx=sx, dy=sy + 160 * ex)
         f = put_broken(f, i, T, dx=sx, dy=sy + 160 * ex)
+        if ex > 0:                         # 落ちていくメーターが悪役の上にかぶらないように（悪役をもう一度いちばん上に）
+            f = M.put_rgba(f, *_T['vl'])
         # カウンター（1.0 を越えてから）
         cv = counter_v(i, T)
         if cv >= 10.0:

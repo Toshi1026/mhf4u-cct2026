@@ -34,9 +34,9 @@ def blobs(k):
     """球の並び (cx, cy, cz, r)。絵の正方形 = x・z とも -0.5..0.5。中心はこれまでの板と同じ（横 0.5・上から 0.55 の行）。"""
     rng = np.random.default_rng(700 + k)
     S = []
-    for _ in range(rng.integers(8, 12)):                   # 大きなかたまり（これまでの板のガウスと同じ広がり）
-        cx, cz = rng.uniform(-0.18, 0.18), rng.uniform(-0.16, 0.13) - 0.05
-        S.append((cx, rng.normal(0, 0.05), cz, rng.uniform(0.11, 0.19)))
+    for _ in range(rng.integers(10, 15)):                  # かたまり（大小 約 4:1。同じ大きさの球だと綿・風船に見えた）
+        cx, cz = rng.uniform(-0.2, 0.2), rng.uniform(-0.17, 0.14) - 0.05
+        S.append((cx, rng.normal(0, 0.05), cz, 0.05 + 0.15 * rng.uniform(0, 1) ** 1.6))
     base = list(S)
     for (cx, cy, cz, r) in base:                           # もくもく（表面の小さな球。上・横に多い）
         for _ in range(rng.integers(6, 11)):
@@ -95,15 +95,17 @@ def material(k):
                 L.new(v, n.inputs[i])
         return n.outputs[0]
 
-    n1 = noise(9.0, 5.0, 0.62, k * 0.41)                  # 大きなもくもく
-    n2 = noise(30.0, 4.0, 0.6, k * 0.77)                  # ふちの細かいちぎれ
-    e = mth('ADD', mth('MULTIPLY', mth('SUBTRACT', n1, 0.5), 1.1), mth('MULTIPLY', mth('SUBTRACT', n2, 0.5), 0.5))
+    n1 = noise(7.0, 5.0, 0.62, k * 0.41)                  # 大きなもくもく
+    n3 = noise(16.0, 4.0, 0.6, k * 0.29)                  # 中くらいのこぶ
+    n2 = noise(38.0, 4.0, 0.6, k * 0.77)                  # ふちの細かいちぎれ
+    e = mth('ADD', mth('ADD', mth('MULTIPLY', mth('SUBTRACT', n1, 0.5), 1.4), mth('MULTIPLY', mth('SUBTRACT', n3, 0.5), 0.9)),
+            mth('MULTIPLY', mth('SUBTRACT', n2, 0.5), 0.6))
     a = attr.outputs['Fac']
     dd = mth('SUBTRACT', mth('MULTIPLY', a, 2.6), mth('ADD', mth('MULTIPLY', e, 1.4), 0.30))
     dd = mth('MULTIPLY', dd, mth('MINIMUM', mth('MULTIPLY', a, 10.0), 1.0))
     cl = N.new('ShaderNodeClamp')
     L.new(dd, cl.inputs['Value'])
-    dens = mth('MULTIPLY', mth('POWER', cl.outputs[0], 0.8), 70.0)
+    dens = mth('MULTIPLY', mth('POWER', cl.outputs[0], 0.8), 110.0)
     pv = N.new('ShaderNodeVolumePrincipled')
     pv.inputs['Color'].default_value = (0.78, 0.78, 0.78, 1)   # 砂ぼこりは雲より光を吸う（かげが深い）
     pv.inputs['Anisotropy'].default_value = 0.25
@@ -120,9 +122,9 @@ def light(sc):
     wd.use_nodes = True
     bg = wd.node_tree.nodes['Background']
     bg.inputs['Color'].default_value = (0.55, 0.60, 0.68, 1)   # 空からの弱い青い光（かげの側）
-    bg.inputs['Strength'].default_value = 0.45
+    bg.inputs['Strength'].default_value = 0.22
     ld = bpy.data.lights.new('sun', 'SUN')
-    ld.energy = 7.0
+    ld.energy = 9.5                                          # 日なたとかげの差を強く（のっぺりした綿に見えた）
     ld.angle = math.radians(2.0)
     ld.color = (1.0, 0.97, 0.92)
     lo = bpy.data.objects.new('sun', ld)

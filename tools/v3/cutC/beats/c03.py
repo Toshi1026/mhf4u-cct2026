@@ -471,8 +471,8 @@ def shot_A(i, T):
     if k >= 0:
         s = ks(k)
         th = math.radians(LAUNCH_ANG)
-        far_p = g['torso'] + np.array([math.cos(th), math.sin(th)]) * 330 * (min(s, 3.2) + 0.6)
-        a = 0.55 * (1 - M.ease(k / 12.0, 'sine_in'))
+        far_p = g['torso'] + np.array([math.cos(th), math.sin(th)]) * 190 * (min(s, 3.2) + 0.6)
+        a = 0.32 * (1 - M.ease(k / 7.0, 'sine_in'))      # 短く・薄く・早く消える（長いガラスの棒に見えた）
         f = FX.vapor(f, g['torso'], far_p, 26 + 6 * s, 10 + 3 * s, a, blur=3 + 1.5 * s)
     f = pre_air(f, i, T)
     if k >= -HOLD:                                     # 衝撃波の殻
@@ -502,9 +502,8 @@ def shot_B(i, T):
     st = np.array([c[0] - 120, c[1] + 760])
     p = st + (c - st) * M.ease(q, 'quad_out')
     if k <= k_in + 1:
-        f = FX.vapor(f, st + (p - st) * 0.0, p, 26, 6, 0.30 * (1 - max(0, k - k_in) / 2.0), blur=10.0)   # 広がる湯気の尾（細い線はレーザーに見えた）
         f = A.put_dot(f, p[0], p[1], 3.0 * (1 - 0.4 * q), alpha=0.9) if False else _speck(f, p, 4.0 - 1.5 * q)
-    f = debris_up(f, k)
+    f = debris_up(f, k, streaks=False)    # 2026-12-10：下から抜ける土くれの筋は棒・ソーセージに見えた → もやだけ残す
     sh = 14.0 * math.exp(-k / 5.0)
     Mm = np.float32([[1, 0, sh * M.vnoise(k * 0.6, 51)], [0, 1, sh * M.vnoise(k * 0.6 + 3, 52)]])
     f = cv2.warpAffine(f, Mm, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
@@ -516,7 +515,7 @@ def shot_B(i, T):
     return f
 
 
-def debris_up(f, k):
+def debris_up(f, k, streaks=True):
     """ショット B の頭：まだ爆発の中から見上げている。土くれがぶれた筋になって下から上へ抜け、下の縁に砂煙のもや。"""
     if k >= 8:
         return f
@@ -527,6 +526,8 @@ def debris_up(f, k):
                          w=rng.uniform(14, 44, n), tone=rng.uniform(0.7, 1.15, n), lean=rng.uniform(-0.15, 0.15, n))
     d = _C['dup']
     lay = np.zeros((H // 2, W // 2), np.float32)
+    if not streaks:
+        d = {kk: v[:0] for kk, v in d.items()}
     for x, y0, v, w, tone, lean in zip(d['x'], d['y0'], d['v'], d['w'], d['tone'], d['lean']):
         y1 = y0 - v * (k + 1)
         y2 = y1 + v * 0.35

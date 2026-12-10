@@ -327,7 +327,7 @@ def bl_plate(fa):
     return np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055).astype(np.float32)
 
 
-BL_PLATES_B = os.environ.get('MAZE_BL_CLOUDHOLE', os.path.join(core.OUT, 'blender', 'cloudhole', 'plates'))
+BL_PLATES_B = os.environ.get('MAZE_BL_CLOUDHOLE', os.path.join(core.OUT, 'blender', 'cloudhole', 'plates_v2'))
 BL_GAIN_B = np.array([1.0, 1.0, 1.0], np.float32)
 
 

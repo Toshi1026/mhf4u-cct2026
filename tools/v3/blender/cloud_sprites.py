@@ -77,7 +77,13 @@ def blobs(seed, towers, shape):
             p = np.array([cx, cy, cz]) + v * r * rng.uniform(0.75, 0.95)
             if p[2] + rr < top:
                 S.append((p[0], p[1], p[2], rr))
-    return np.array(S, np.float64)
+    S = np.array(S, np.float64)
+    # 絵の横の端で切れないように（広い塔にしたら箱の端で縦にまっすぐ切れた）：横に縮めて |x|+r ≤ 0.44 に
+    ext = float(np.max(np.abs(S[:, 0]) + S[:, 3]))
+    if ext > 0.44:
+        S[:, 0] *= 0.44 / ext
+        S[:, 3] *= 0.44 / ext
+    return S
 
 
 def density_grid(S, res):
