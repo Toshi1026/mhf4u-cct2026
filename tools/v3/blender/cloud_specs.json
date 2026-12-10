@@ -1,0 +1,158 @@
+{
+ "cl0": {
+  "w": 520,
+  "seed": 31,
+  "towers": 4,
+  "shape": "cumulus"
+ },
+ "cl1": {
+  "w": 610,
+  "seed": 32,
+  "towers": 5,
+  "shape": "cumulus"
+ },
+ "cl2": {
+  "w": 470,
+  "seed": 33,
+  "towers": 3,
+  "shape": "cumulus"
+ },
+ "cl3": {
+  "w": 300,
+  "seed": 34,
+  "towers": 3,
+  "shape": "cumulus"
+ },
+ "cl4": {
+  "w": 280,
+  "seed": 35,
+  "towers": 3,
+  "shape": "cumulus"
+ },
+ "cl5": {
+  "w": 330,
+  "seed": 36,
+  "towers": 4,
+  "shape": "cumulus"
+ },
+ "cl6": {
+  "w": 180,
+  "seed": 37,
+  "towers": 3,
+  "shape": "flat"
+ },
+ "cl7": {
+  "w": 170,
+  "seed": 38,
+  "towers": 3,
+  "shape": "flat"
+ },
+ "cl8": {
+  "w": 160,
+  "seed": 39,
+  "towers": 2,
+  "shape": "flat"
+ },
+ "cl9": {
+  "w": 700,
+  "seed": 40,
+  "towers": 5,
+  "shape": "cumulus"
+ },
+ "cl10": {
+  "w": 660,
+  "seed": 41,
+  "towers": 4,
+  "shape": "cumulus"
+ },
+ "cx0": {
+  "w": 560,
+  "seed": 51,
+  "towers": 4,
+  "shape": "mass"
+ },
+ "cx1": {
+  "w": 420,
+  "seed": 52,
+  "towers": 3,
+  "shape": "mass"
+ },
+ "cx2": {
+  "w": 400,
+  "seed": 53,
+  "towers": 3,
+  "shape": "mass"
+ },
+ "cx3": {
+  "w": 520,
+  "seed": 54,
+  "towers": 4,
+  "shape": "mass"
+ },
+ "cx4": {
+  "w": 300,
+  "seed": 55,
+  "towers": 2,
+  "shape": "flat"
+ },
+ "cx5": {
+  "w": 320,
+  "seed": 56,
+  "towers": 2,
+  "shape": "flat"
+ },
+ "cx6": {
+  "w": 280,
+  "seed": 57,
+  "towers": 2,
+  "shape": "flat"
+ },
+ "cx7": {
+  "w": 260,
+  "seed": 58,
+  "towers": 2,
+  "shape": "flat"
+ },
+ "sa0": {
+  "w": 330,
+  "seed": 107,
+  "towers": 4,
+  "shape": "cumulus"
+ },
+ "sa1": {
+  "w": 250,
+  "seed": 112,
+  "towers": 3,
+  "shape": "cumulus"
+ },
+ "sa2": {
+  "w": 170,
+  "seed": 119,
+  "towers": 3,
+  "shape": "flat"
+ },
+ "sa3": {
+  "w": 120,
+  "seed": 131,
+  "towers": 3,
+  "shape": "flat"
+ },
+ "sa4": {
+  "w": 110,
+  "seed": 137,
+  "towers": 3,
+  "shape": "flat"
+ },
+ "sa5": {
+  "w": 210,
+  "seed": 141,
+  "towers": 3,
+  "shape": "cumulus"
+ },
+ "sa6": {
+  "w": 240,
+  "seed": 143,
+  "towers": 4,
+  "shape": "cumulus"
+ }
+}
