@@ -114,7 +114,7 @@ def deck_material():
     cov = nb.math('MULTIPLY', cov, nb.math('ADD', 0.15, nb.math('MULTIPLY', cell, 0.95)))
     # 穴のまわりは厚い雲（すき間の中で開くと「もとからのすき間」に見えた）
     near = nb.smooth(820.0, 380.0, r0)                                  # 当たる所のまわりだけ（広げると一面の曇り空になった）
-    cov = nb.math('MAXIMUM', cov, nb.math('MULTIPLY', near, nb.math('ADD', 0.55, nb.math('MULTIPLY', cell, 0.45))))
+    cov = nb.math('MAXIMUM', cov, nb.math('MULTIPLY', near, nb.math('ADD', 0.35, nb.math('MULTIPLY', cell, 0.65))))
     # 高さ：平らな底（ALT）・もくもくの頭（厚いところほど高い）
     hz = nb.math('DIVIDE', nb.math('SUBTRACT', pz, ALT), THICK)
     topn = nb.noise(pos, 1 / 140.0, 4, 0.6)
@@ -134,9 +134,9 @@ def deck_material():
     r = vl.outputs['Value']
     tear = nb.noise(pos, 1 / 35.0, 4, 0.65)
     hr = HR.outputs[0]
-    lobe = nb.noise(pos, 1 / 160.0, 2, 0.5)                              # 大きくゆがんだ形（まん丸のドーナツに見えないように）
+    lobe = nb.noise(pos, 1 / 260.0, 2, 0.5)                              # 大きくゆがんだ形（まん丸のドーナツに見えないように）
     edge = nb.math('MULTIPLY', hr, nb.math('ADD', 1.0, nb.math('ADD', nb.math('MULTIPLY', nb.math('SUBTRACT', tear, 0.5), 0.36),
-                                                                  nb.math('MULTIPLY', nb.math('SUBTRACT', lobe, 0.5), 0.40))))
+                                                                  nb.math('MULTIPLY', nb.math('SUBTRACT', lobe, 0.5), 0.75))))
     w = nb.math('MAXIMUM', nb.math('MULTIPLY', hr, 0.02), 4.0)
     keep = smooth(nb, nb.math('SUBTRACT', edge, w), nb.math('ADD', edge, w), r)
     keep = nb.math('MAXIMUM', keep, nb.math('LESS_THAN', hr, 0.5))
