@@ -49,9 +49,9 @@ def blobs(seed, towers, shape):
     if shape == 'flat':                            # 遠くの平たい積雲（層積雲より）
         nb, hmax = 7, 0.16
     elif shape == 'mass':                          # 横に長いかたまり（いくつかがつながった）
-        nb, hmax = 9, 0.30
+        nb, hmax = 9, 0.26
     else:
-        nb, hmax = 5, 0.42
+        nb, hmax = 6, 0.32          # 2026-12-10：細く高い塔は「石の柱」に見えた → 低く広く
     xs = np.linspace(-0.36, 0.36, nb) + rng.normal(0, 0.03, nb)
     for x in xs:                                   # 底の帯
         r = rng.uniform(0.07, 0.12) * (1.0 if shape != 'flat' else 0.8)
@@ -63,7 +63,7 @@ def blobs(seed, towers, shape):
         n = max(2, int(hh / 0.06))
         for k in range(n):
             q = k / max(n - 1, 1)
-            r = (0.13 - 0.06 * q) * rng.uniform(0.85, 1.15) * (0.75 if shape == 'flat' else 1.0)
+            r = (0.17 - 0.05 * q) * rng.uniform(0.85, 1.15) * (0.75 if shape == 'flat' else 1.0)
             z = min(0.05 + q * hh, top - r)
             S.append((x0 + lean * q + rng.normal(0, 0.015), rng.normal(0, 0.035), z, r))
     # 表面のこぶ（カリフラワー）：上半分に小さな球
@@ -186,7 +186,7 @@ def world(sc):
     e.color = srgb('A8CDEB') + (1,)                                              # 地平
     L.new(mr.outputs[0], rp.inputs[0])
     bg = N.new('ShaderNodeBackground')
-    bg.inputs['Strength'].default_value = 0.75
+    bg.inputs['Strength'].default_value = 1.25         # かげの側を明るい青灰に（暗い灰色の石に見えた）
     L.new(rp.outputs[0], bg.inputs['Color'])
     out = N.new('ShaderNodeOutputWorld')
     L.new(bg.outputs[0], out.inputs['Surface'])

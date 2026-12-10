@@ -341,15 +341,16 @@ def ground_material(geo, meta):
     n_big = nb.noise(pos, 0.004, 3, 0.6)
     n_mid = nb.noise(pos, 0.05, 3, 0.6)
     n_fine = nb.noise(pos, 0.9, 2, 0.5)
-    gcol = nb.ramp(n_big, [(0.32, srgb('2C5A2A')), (0.5, srgb('427A37')), (0.7, srgb('6A9250'))])
-    gcol = nb.mix(nb.math('MULTIPLY', nb.math('SUBTRACT', n_mid, 0.35), 0.8, clamp=True), gcol, srgb('8AA060'))
-    gcol = nb.mix(nb.math('MULTIPLY', nb.math('SUBTRACT', 0.55, n_fine), 1.2, clamp=True), gcol, srgb('22452A'))
+    # 2026-12-10：オリーブ寄り（青緑の草と青い空気遠近が重なって遠くが海のような青緑に見えた）
+    gcol = nb.ramp(n_big, [(0.32, srgb('3B5428')), (0.5, srgb('56702F')), (0.7, srgb('7F8C4E'))])
+    gcol = nb.mix(nb.math('MULTIPLY', nb.math('SUBTRACT', n_mid, 0.35), 0.8, clamp=True), gcol, srgb('9AA466'))
+    gcol = nb.mix(nb.math('MULTIPLY', nb.math('SUBTRACT', 0.55, n_fine), 1.2, clamp=True), gcol, srgb('2C3D22'))
     # なぎ倒れた草（前線の内側）：放射の筋・葉の裏のつや
     pol = nb.node('ShaderNodeCombineXYZ')
     nb.link(nb.math('DIVIDE', r, 40.0), pol.inputs[0])
     nb.link(nb.math('MULTIPLY', th, 90.0), pol.inputs[1])
     st = nb.noise(pol.outputs[0], 1.0, 3, 0.5)
-    flat = nb.mix(st, srgb('4C8A55'), srgb('98C49A'))
+    flat = nb.mix(st, srgb('6A8650'), srgb('A9B985'))
     flat = nb.mix(0.28, gcol, flat)
     inside = nb.math('MULTIPLY', nb.smooth(25.0, -25.0, nb.math('SUBTRACT', r, SW.outputs[0])),
                      nb.smooth(40.0, 70.0, r))
@@ -415,7 +416,7 @@ def ground_material(geo, meta):
     camd = nb.node('ShaderNodeCameraData')
     fog = nb.math('SUBTRACT', 1.0, nb.math('EXPONENT', nb.math('MULTIPLY', camd.outputs['View Distance'], -1 / 7000.0)))
     em = nb.node('ShaderNodeEmission', in_Strength=1.0)
-    em.inputs['Color'].default_value = tuple(x * 0.95 for x in srgb('C4DCEC')[:3]) + (1,)
+    em.inputs['Color'].default_value = tuple(x * 0.95 for x in srgb('CBD5D8')[:3]) + (1,)
     mx = nb.node('ShaderNodeMixShader')
     nb.link(fog, mx.inputs[0])
     nb.link(bsdf.outputs[0], mx.inputs[1])
@@ -640,11 +641,11 @@ def elephant_material():
     nb = NB(mat)
     pos = nb.node('ShaderNodeTexCoord').outputs['Object']
     oi = nb.node('ShaderNodeObjectInfo')
-    base = nb.ramp(nb.noise(pos, 1.5, 4, 0.6), [(0.35, srgb('6F6860')), (0.65, srgb('878077'))])
+    base = nb.ramp(nb.noise(pos, 1.5, 4, 0.6), [(0.35, srgb('47423D')), (0.65, srgb('5C564E'))])   # 2026-12-10：床（7E715F〜）より はっきり濃く
     nrm = nb.node('ShaderNodeNewGeometry').outputs['Normal']
     up = nb.sep(nrm)[2]
     dust = nb.math('MULTIPLY', nb.smooth(0.55, 0.95, up), nb.noise(pos, 3.0, 3, 0.5))
-    col = nb.mix(nb.math('MULTIPLY', dust, 0.55), base, srgb('A89A86'))
+    col = nb.mix(nb.math('MULTIPLY', dust, 0.30), base, srgb('8A7E6E'))
     col = nb.scale_rgb(col, nb.math('ADD', 0.85, nb.math('MULTIPLY', oi.outputs['Random'], 0.30)))
     bsdf = nb.node('ShaderNodeBsdfPrincipled', in_Roughness=0.88)
     nb.link(col, bsdf.inputs['Base Color'])
@@ -711,7 +712,7 @@ def build(sc, geo, meta):
     vols['smoke'].location = (0, 0, 15)
     # かたまり
     mats = [solid_material('soil', ('3F3328', '6B5A48')), solid_material('rock', ('5E5A55', '8E8981'), rough=0.8),
-            solid_material('turf', ('2F5E33', '4E7F45')), solid_material('clay', ('6E604F', '94846E'))]
+            solid_material('turf', ('3A4730', '55623F')), solid_material('clay', ('6E604F', '94846E'))]
     meshes = [[rock_mesh('ch%d_%d' % (k, j), 10 * k + j, squash=0.45 if k == 2 else 0.8) for j in range(3)] for k in range(4)]
     for k in range(4):
         for m in meshes[k]:
@@ -729,7 +730,7 @@ def build(sc, geo, meta):
     # ゾウ
     em, tm = elephant_mesh()
     em.materials.append(elephant_material())
-    tm.materials.append(solid_material('ivory', ('CFC6B2', 'E2DACA'), rough=0.5, noise_scale=4.0, bump=0.1))
+    tm.materials.append(solid_material('ivory', ('A99F8A', 'BDB39E'), rough=0.6, noise_scale=4.0, bump=0.1))
     ecol = bpy.data.collections.new('elephants')
     sc.collection.children.link(ecol)
     rng = np.random.default_rng(250)
@@ -827,9 +828,15 @@ def keyframe(sc, geo, meta, chunks, els, frames):
             ob.keyframe_insert('location', frame=fa)
             ob.keyframe_insert('scale', frame=fa)
             ob.keyframe_insert('hide_render', frame=fa)
+            for c in ob.children:                       # 牙（子）は親の hide_render を受け継がない → 同じキーを打つ
+                c.hide_render = k < 0
+                c.keyframe_insert('hide_render', frame=fa)
         ob.hide_render = True
         ob.keyframe_insert('hide_render', frame=f0 - 1)
-    for ob in chunks + [e[0] for e in els]:
+        for c in ob.children:
+            c.hide_render = True
+            c.keyframe_insert('hide_render', frame=f0 - 1)
+    for ob in chunks + [e[0] for e in els] + [c for e in els for c in e[0].children]:
         if ob.animation_data and ob.animation_data.action:
             for fc in ob.animation_data.action.fcurves:
                 for kp in fc.keyframe_points:
@@ -860,7 +867,7 @@ def world_and_light(sc, meta):
     nb.link(bg.outputs[0], out.inputs['Surface'])
     ld = bpy.data.lights.new('sun', 'SUN')
     ld.energy = SUN_E
-    ld.angle = math.radians(0.8)
+    ld.angle = math.radians(3.0)                 # 影のふちを少しやわらかく（固い青黒い影が浮いて見えた）
     ld.color = (1.0, 0.975, 0.94)
     lo = bpy.data.objects.new('sun', ld)
     sc.collection.objects.link(lo)
@@ -958,7 +965,7 @@ def main():
         set_frame(sc, cam, V, vols, frames[0], o['vols'].split(','))
         bpy.ops.wm.save_as_mainfile(filepath=o['save'])
     import time
-    hold = [bpy.data.objects['terrain']] + [e[0] for e in els]
+    hold = [bpy.data.objects['terrain']] + [e[0] for e in els] + [c for e in els for c in e[0].children]
     for fr in frames:
         path = os.path.join(o['out'], '%05d.png' % fr['f'])
         if os.path.exists(path) and not o['only']:

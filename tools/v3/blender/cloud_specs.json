@@ -129,19 +129,19 @@
   "w": 170,
   "seed": 119,
   "towers": 3,
-  "shape": "cumulus"
+  "shape": "flat"
  },
  "sa3": {
   "w": 120,
   "seed": 131,
   "towers": 3,
-  "shape": "cumulus"
+  "shape": "flat"
  },
  "sa4": {
   "w": 110,
   "seed": 137,
   "towers": 3,
-  "shape": "cumulus"
+  "shape": "flat"
  },
  "sa5": {
   "w": 210,

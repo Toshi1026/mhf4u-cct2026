@@ -498,7 +498,7 @@ def shot_B(i, T):
     st = np.array([c[0] - 120, c[1] + 760])
     p = st + (c - st) * M.ease(q, 'quad_out')
     if k <= k_in + 1:
-        f = FX.vapor(f, st + (p - st) * 0.0, p, 3, 9, 0.45 * (1 - max(0, k - k_in) / 2.0), blur=2.0)
+        f = FX.vapor(f, st + (p - st) * 0.0, p, 26, 6, 0.30 * (1 - max(0, k - k_in) / 2.0), blur=10.0)   # 広がる湯気の尾（細い線はレーザーに見えた）
         f = A.put_dot(f, p[0], p[1], 3.0 * (1 - 0.4 * q), alpha=0.9) if False else _speck(f, p, 4.0 - 1.5 * q)
     f = debris_up(f, k)
     sh = 14.0 * math.exp(-k / 5.0)
@@ -530,8 +530,9 @@ def debris_up(f, k):
             continue
         cv2.line(lay, (int(x / 2 * 8), int(y1 / 2 * 8)), (int((x + lean * v) / 2 * 8), int(y2 / 2 * 8)), float(tone),
                  max(1, int(w / 2)), cv2.LINE_AA, 3)
-    lay = cv2.resize(cv2.GaussianBlur(lay, (0, 0), 3.0), (W, H), interpolation=cv2.INTER_LINEAR)
-    a = np.clip(lay, 0, 1)[..., None] * 0.85
+    # 縦に長いぶれ（両端が細く消える）・うすく。一様な太さの棒は「ソーセージ」に見えた（2026-12-10 レビュー）
+    lay = cv2.resize(cv2.GaussianBlur(lay, (0, 0), sigmaX=2.5, sigmaY=16.0), (W, H), interpolation=cv2.INTER_LINEAR)
+    a = np.clip(lay, 0, 1)[..., None] * 0.55
     f = f * (1 - a) + core.c('4A3F35') * lay[..., None].clip(0, 1.2) * a
     # 下の縁の砂煙のもや（8 フレームで晴れる）
     q = 1 - M.ease(k / 8.0, 'sine_out')

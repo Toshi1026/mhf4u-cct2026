@@ -1,6 +1,7 @@
 """案C 03〜05 の効果：衝撃波の屈折、砂煙の板、飛ぶ土くれ、湯気のような飛行機雲。どれも sRGB のフレームに重ねる。
 光らせない：白い面積の大きいものは α を低く（凝結の殻 ≤0.14）、明るさは数フレームかけて変える。"""
 import math
+import os
 
 import cv2
 import numpy as np
@@ -84,8 +85,34 @@ def dust_sprites():
             kk = np.clip(0.25 + 0.55 * lit * top + 0.2 * (nz * 0.5 + 0.5), 0, 1)[..., None]
             col = core.c('6E7780') * (1 - kk) + core.c('C9CFD3') * kk
             out.append(np.dstack([col, a * 0.92]).astype(np.float32))
+        out = [_bl_dust(k, o) for k, o in enumerate(out)]
         _C['dust'] = out
     return _C['dust']
+
+
+BL_DUST = os.environ.get('MAZE_BL_DUST', os.path.join(core.OUT, 'blender', 'dust'))
+
+
+def _bl_dust(k, old):
+    """Blender の体積で描いた砂煙の板（tools/v3/blender/dust_sprites.py → d<k>.npy、線形・乗算済み）があれば、
+    これまでの板と同じ約束（sRGB ストレート・中心は上から 55%・α ≤0.92）にそろえて返す。平均の明るさと色味は
+    これまでの板に合わせ（色づけ TINTS・dark がそのまま効く）、明暗の幅（日なたとかげ）は Blender のまま。"""
+    p = os.path.join(BL_DUST, 'd%d.npy' % k)
+    if os.environ.get('MAZE_USE_BL', '1') != '1' or not os.path.exists(p):
+        return old
+    im = np.load(p).astype(np.float32)
+    al = np.clip(im[..., 3], 0, 1)
+    lin = np.clip(im[..., :3] / np.maximum(al, 1e-3)[..., None], 0, 1)
+    sr = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055)
+    lum = sr @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+    w = al * (al > 0.05)
+    ao = old[..., 3]
+    m_old = (old[..., :3] * ao[..., None]).sum((0, 1)) / ao.sum()
+    l_old = float(m_old @ np.array([0.2126, 0.7152, 0.0722], np.float32))
+    l_new = float((lum * w).sum() / max(w.sum(), 1e-6))
+    lum = np.where(al > 0.05, lum, l_new) * (l_old / max(l_new, 1e-4))
+    col = np.clip(lum[..., None] * (m_old / l_old), 0, 1)
+    return np.dstack([col, al * 0.92]).astype(np.float32)
 
 
 _RS = {}

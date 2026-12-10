@@ -41,7 +41,13 @@ def hole_at(k):
     k_in = 3
     hr = 0.0 if k < k_in else 400.0 * (1 - math.exp(-(k - k_in + 0.6) / 3.2))
     rp = min(1.0, max(0.0, (k - k_in) / 3.0))
+    if BIG:   # 2026-12-10 レビュー：これまでより小さく（画面の約 44%）力が弱い → 速く大きく開き、少し行き過ぎて戻る
+        q = max(k - k_in + 0.6, 0.0)
+        hr = 0.0 if k < k_in else 640.0 * (1 - math.exp(-q / 2.0)) * (1 + 0.07 * math.exp(-((q - 4.5) / 1.8) ** 2))
     return hr, rp
+
+
+BIG = True
 
 
 def cam_matrix():
@@ -80,11 +86,22 @@ def deck_material():
     px, py, pz = nb.sep(pos)
     # 層の広がり（_field の sc=520・被覆 0.80 に合わせた大きなまだら）＋ゆがみ
     warp = nb.noise(pos, 1 / 900.0, 3, 0.5)
+    # 穴のまわりの雲が外へ押しのけられる（模様を内側から借りる＝外へ流れて見える）
+    c0 = nb.node('ShaderNodeCombineXYZ')
+    nb.link(px, c0.inputs[0])
+    nb.link(py, c0.inputs[1])
+    r0n = nb.node('ShaderNodeVectorMath', operation='LENGTH')
+    nb.link(c0.outputs[0], r0n.inputs[0])
+    r0 = nb.math('MAXIMUM', r0n.outputs['Value'], 1.0)
+    push = nb.math('MULTIPLY', nb.math('MULTIPLY', RP.outputs[0], nb.math('MULTIPLY', HR.outputs[0], 0.45)),
+                   nb.math('EXPONENT', nb.math('MULTIPLY', -1.0, nb.math('POWER', nb.math('DIVIDE', nb.math('SUBTRACT', r0, HR.outputs[0]),
+                                                                                         nb.math('ADD', nb.math('MULTIPLY', HR.outputs[0], 0.9), 60.0)), 2.0))))
+    pk = nb.math('DIVIDE', push, r0)
     pw = nb.node('ShaderNodeVectorMath', operation='ADD')
     nb.link(pos, pw.inputs[0])
     wv = nb.node('ShaderNodeCombineXYZ')
-    nb.link(nb.math('MULTIPLY', nb.math('SUBTRACT', warp, 0.5), 600.0), wv.inputs[0])
-    nb.link(nb.math('MULTIPLY', T.outputs[0], 30.0), wv.inputs[1])
+    nb.link(nb.math('SUBTRACT', nb.math('MULTIPLY', nb.math('SUBTRACT', warp, 0.5), 600.0), nb.math('MULTIPLY', px, pk)), wv.inputs[0])
+    nb.link(nb.math('SUBTRACT', nb.math('MULTIPLY', T.outputs[0], 30.0), nb.math('MULTIPLY', py, pk)), wv.inputs[1])
     nb.link(wv.outputs[0], pw.inputs[1])
     big = nb.noise(pw.outputs[0], 1 / 520.0, 6, 0.55)
     cov = nb.smooth(0.28, 0.52, big)                                     # 被覆：ところどころ青空がのぞく
@@ -95,6 +112,9 @@ def deck_material():
     cd_ = nb.math('ADD', vo.outputs['Distance'], nb.math('MULTIPLY', nb.math('SUBTRACT', nb.noise(pos, 1 / 90.0, 4, 0.6), 0.5), 0.45))
     cell = nb.smooth(0.78, 0.30, cd_)
     cov = nb.math('MULTIPLY', cov, nb.math('ADD', 0.15, nb.math('MULTIPLY', cell, 0.95)))
+    # 穴のまわりは厚い雲（すき間の中で開くと「もとからのすき間」に見えた）
+    near = nb.smooth(820.0, 380.0, r0)                                  # 当たる所のまわりだけ（広げると一面の曇り空になった）
+    cov = nb.math('MAXIMUM', cov, nb.math('MULTIPLY', near, nb.math('ADD', 0.55, nb.math('MULTIPLY', cell, 0.45))))
     # 高さ：平らな底（ALT）・もくもくの頭（厚いところほど高い）
     hz = nb.math('DIVIDE', nb.math('SUBTRACT', pz, ALT), THICK)
     topn = nb.noise(pos, 1 / 140.0, 4, 0.6)
@@ -114,8 +134,10 @@ def deck_material():
     r = vl.outputs['Value']
     tear = nb.noise(pos, 1 / 35.0, 4, 0.65)
     hr = HR.outputs[0]
-    edge = nb.math('MULTIPLY', hr, nb.math('ADD', 1.0, nb.math('MULTIPLY', nb.math('SUBTRACT', tear, 0.5), 0.16)))
-    w = nb.math('MAXIMUM', nb.math('MULTIPLY', hr, 0.035), 5.0)
+    lobe = nb.noise(pos, 1 / 160.0, 2, 0.5)                              # 大きくゆがんだ形（まん丸のドーナツに見えないように）
+    edge = nb.math('MULTIPLY', hr, nb.math('ADD', 1.0, nb.math('ADD', nb.math('MULTIPLY', nb.math('SUBTRACT', tear, 0.5), 0.36),
+                                                                  nb.math('MULTIPLY', nb.math('SUBTRACT', lobe, 0.5), 0.40))))
+    w = nb.math('MAXIMUM', nb.math('MULTIPLY', hr, 0.02), 4.0)
     keep = smooth(nb, nb.math('SUBTRACT', edge, w), nb.math('ADD', edge, w), r)
     keep = nb.math('MAXIMUM', keep, nb.math('LESS_THAN', hr, 0.5))
     rim_g = nb.math('EXPONENT', nb.math('MULTIPLY', nb.math('POWER', nb.math('DIVIDE', nb.math('SUBTRACT', r, nb.math('MULTIPLY', edge, 1.07)),
