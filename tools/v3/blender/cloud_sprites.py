@@ -96,7 +96,10 @@ def density_grid(S, res):
         di = np.sqrt((X - cx) ** 2 + ((Y - cy) * 1.0) ** 2 + (Z - cz) ** 2) - r
         h = np.clip(0.5 + 0.5 * (di - d) / k, 0, 1)                 # smooth min
         d = di * (1 - h) + d * h - k * h * (1 - h)
-    d = np.maximum(d, -Z)                                            # 平らな底
+    # 平らな底：ゆるい坂で薄れ、高さも少しうねる（包丁で切ったような直線の底に見えた）
+    rs = np.random.default_rng(int(abs(S[:, :3]).sum() * 1000) % 100000)
+    bz = sum(rs.uniform(0.006, 0.014) * np.sin(X * rs.uniform(9, 30) + Y * rs.uniform(-8, 8) + rs.uniform(0, 6.3)) for _ in range(4))
+    d = np.maximum(d, -(Z - bz + 0.015) * 0.3)
     v = np.clip(-d / 0.05, 0, 1) + np.clip(0.02 - np.abs(d), 0, 0.02) * 0
     return v.astype(np.float32), vx, (xs[0] - vx / 2, ys[0] - vx / 2, zs[0] - vx / 2)
 
